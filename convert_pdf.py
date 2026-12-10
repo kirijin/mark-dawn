@@ -376,6 +376,90 @@ def _pdf_text_ratio(path):
 
 
 # ---------------------------------------------------------------------------
+# Text-layer quality gate. A scanned-then-OCR'd PDF can carry a poor hidden
+# text layer (inter-letter spaces: "M uham m ad", "com plete") that passes
+# the chars/page ratio but yields garbage markdown. Mechanism inspired by
+# pdf2epub-ai: treat the hidden layer as a hint, not ground truth. The gate
+# requires BOTH a broken-spacing signature AND dominant page images (the
+# fingerprint of a scan+OCR pipeline) before falling back to OCR, so
+# born-digital documents with terse or formula-heavy text are never rerouted.
+# Fail-open by design: any evaluation failure returns True and keeps the
+# legacy routing -- the gate is an optimization, not a gatekeeper.
+# ---------------------------------------------------------------------------
+
+_SINGLE_LETTER_STOP = set(
+    "a i o in of to on it is as at be by do if my no so up us an or we and и в с к у о я".split()
+)
+_QUALITY_SAMPLE_PAGES = 5
+_QUALITY_MIN_TOKENS_PER_PAGE = 30
+_BROKEN_SINGLE_RATIO = 0.08  # >8% single-letter non-stopword tokens = broken
+_LONG_TOKEN_RATIO = 0.04  # <4% words of 8+ letters = spacing destroyed words
+
+
+def _text_layer_trustworthy(path, sample_pages=_QUALITY_SAMPLE_PAGES):
+    """True when the embedded text layer reads like real prose."""
+    try:
+        import re
+        import string
+
+        d = fitz.open(str(path))
+        try:
+            n = len(d)
+            if n == 0:
+                return True
+            step = max(1, n // (sample_pages + 1))
+            page_indices = list(range(step, n, step))[:sample_pages]
+            single_bad = total = long_words = scan_like = checked = 0
+            for i in page_indices:
+                page = d[i]
+                tokens = re.findall(r"\S+", page.get_text())
+                # scan fingerprint: one image covering most of the page
+                scan_like_page = False
+                for info in page.get_image_info():
+                    bbox = info.get("bbox")
+                    if not bbox:
+                        continue
+                    iw = max(bbox[2] - bbox[0], 1)
+                    ih = max(bbox[3] - bbox[1], 1)
+                    if (iw * ih) / (page.rect.width * page.rect.height) > 0.7:
+                        scan_like_page = True
+                        break
+                if len(tokens) < _QUALITY_MIN_TOKENS_PER_PAGE:
+                    if scan_like_page:
+                        scan_like += 1
+                        checked += 1
+                    continue
+                checked += 1
+                if scan_like_page:
+                    scan_like += 1
+                for tok in tokens:
+                    total += 1
+                    core = tok.strip(string.punctuation + "«»…—–\"'")
+                    alpha = sum(ch.isalpha() for ch in core)
+                    if 0 < len(core) <= 2 and alpha == 1:
+                        if core.lower() not in _SINGLE_LETTER_STOP:
+                            single_bad += 1
+                    if len(core) >= 8 and alpha >= 6:
+                        long_words += 1
+            if checked == 0 or total < 100:
+                return True  # not enough signal; defer to the ratio gate
+            broken_ratio = single_bad / total
+            long_ratio = long_words / total
+            text_broken = (
+                broken_ratio > _BROKEN_SINGLE_RATIO
+                or long_ratio < _LONG_TOKEN_RATIO
+            )
+            mostly_scan = scan_like >= (checked + 1) // 2
+            return not (text_broken and mostly_scan)
+        finally:
+            d.close()
+    except Exception:
+        return True
+
+
+
+
+# ---------------------------------------------------------------------------
 # Deskew (ported from datalab-to/indra estimate_skew; pure OpenCV, no model)
 # ---------------------------------------------------------------------------
 # Straightens a page tilted by up to 45 degrees before OCR.  Indra's
@@ -778,11 +862,16 @@ def _handle_pdf(file_path, out_md):
         sys.exit(1)
     if n > MAX_PAGES:
         raise ValueError(f"PDF has {n} pages; limit is {MAX_PAGES} (MARK_DAWN_MAX_PAGES)")
-    if avg > 100:
+    if avg > 100 and _text_layer_trustworthy(file_path):
         md = _pdf_markdown(file_path, pages=None)
         _atomic_write(out_md, md, source=file_path.name, page_count=n)
         print(f"Digital PDF ({int(avg)} chars/page). Converting via pymupdf4llm...")
         return
+    if avg > 100:
+        print(
+            f"Digital PDF ({int(avg)} chars/page) but the embedded text layer "
+            "looks like broken OCR; re-reading pages via OCR instead..."
+        )
 
     print(f"Scanned PDF ({int(avg)} chars/page). Rendering pages for OCR...")
     doc = fitz.open(str(file_path))
