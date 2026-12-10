@@ -83,6 +83,13 @@ def test_golden(name, need_ocr, tmp_path, monkeypatch):
         with monkeypatch.context() as m:
             m.setattr(sys, "argv", argv)
             convert_pdf.main()
+    if name == "scanned" and not exp.stat().st_size:
+        # The existing empty golden records no recognized content, not a
+        # successful conversion; preserve the input and report failure.
+        assert exc.value.code == 1
+        assert inp.is_file()
+        assert not (out_dir / f"{name}.md").exists()
+        return
     assert exc.value.code == 0
 
     produced = out_dir / f"{name}.md"

@@ -6,7 +6,7 @@
 Shared by every platform (Linux container, macOS brew/venv, macOS Apple
 Container, Windows portable). All conversion goes through convert_pdf.py so
 the conversion logic exists in exactly one place; this file only watches,
-debounces, retries, and moves files.
+debounces, retries, and retains originals.
 
 Env schema (same one every launcher passes):
   MARK_DAWN_INBOX_DIR    watch folder         (default ~/Documents/Inbox)
@@ -17,6 +17,8 @@ Env schema (same one every launcher passes):
   MARK_DAWN_STATE_FILE   JSON status file     (the `status` command reads it)
 """
 import os, sys, time, json, subprocess, signal, threading, http.server, socketserver
+import hashlib, sqlite3
+from contextlib import closing
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from watchdog.observers import Observer
@@ -34,7 +36,7 @@ INBOX_ROOT = str(INBOX.resolve())
 
 DEBOUNCE = 3.0        # seconds without modification before a file is processed
 RETRY_DELAY = 30.0    # base backoff between failed attempts
-MAX_ATTEMPTS = 3      # attempts before the file is moved to Inbox_Failed
+MAX_ATTEMPTS = 3      # attempts before reporting failure
 CONVERT_TIMEOUT = 900
 
 SUPPORTED = {".pdf", ".djvu", ".tiff", ".tif", ".jpeg", ".jpg", ".png",
@@ -42,11 +44,9 @@ SUPPORTED = {".pdf", ".djvu", ".tiff", ".tif", ".jpeg", ".jpg", ".png",
 
 # path -> {"seen": float, "attempts": int, "ready_at": float}
 _pending = {}
-# restored attempt counts from a previous (crashed) run
-_restored = {}
 _pending_lock = threading.Lock()
 _state_lock = threading.Lock()
-_inflight = set()
+_inflight = {}
 _executor = None
 
 _state = {"pid": os.getpid(), "started": "", "inbox": str(INBOX),
@@ -63,13 +63,14 @@ def _save_state():
         return
     with _state_lock:
         try:
-            _state["pending"] = len(_pending)
+            with _pending_lock:
+                _state["pending"] = len(_pending)
+                _state["queue"] = [
+                    {"path": str(p), "seen": info["seen"], "attempts": info["attempts"],
+                     "ready_at": info["ready_at"]}
+                    for p, info in _pending.items()
+                ]
             _state["updated"] = time.strftime("%Y-%m-%d %H:%M:%S")
-            _state["queue"] = [
-                {"path": str(p), "seen": info["seen"], "attempts": info["attempts"],
-                 "ready_at": info["ready_at"]}
-                for p, info in _pending.items()
-            ]
             STATE_FILE.parent.mkdir(parents=True, exist_ok=True)
             tmp = STATE_FILE.with_name(STATE_FILE.name + ".tmp")
             tmp.write_text(json.dumps(_state, indent=1), encoding="utf-8")
@@ -98,22 +99,38 @@ def _unique_path(directory: Path, name: str) -> Path:
     return directory / f"{stem}.{int(time.time())}{ext}"
 
 
+def _safe_inbox_path(p):
+    """Reject symlinks in the inbox and paths escaping its pinned root."""
+    try:
+        root = INBOX.absolute()
+        p = Path(p).absolute()
+        relative = p.relative_to(root)
+        if not relative.parts or root.is_symlink():
+            return False
+        current = root
+        for part in relative.parts:
+            current = current / part
+            if current.is_symlink():
+                return False
+        return p.resolve(strict=True).is_relative_to(Path(INBOX_ROOT)) and p.is_file()
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _touch(p):
     p = Path(p)
-    if p.is_dir() or p.name.startswith(".") or p.suffix.lower() not in SUPPORTED:
+    if p.name.startswith(".") or p.suffix.lower() not in SUPPORTED:
         return
-    try:
-        if not str(p.resolve()).startswith(INBOX_ROOT + os.sep):
-            return  # files moved OUT of the inbox are not our job
-    except OSError:
+    if not _safe_inbox_path(p):
         return
-    if p not in _pending:
-        _pending[p] = {"seen": time.time(), "attempts": 0, "ready_at": time.time()}
-        log(f"Detected: {p.name}")
-    else:
-        # Modification resets the debounce window (mid-copy file).
-        _pending[p]["seen"] = time.time()
-        _pending[p]["ready_at"] = time.time()
+    with _pending_lock:
+        if p not in _pending:
+            _pending[p] = {"seen": time.time(), "attempts": 0, "ready_at": time.time() + DEBOUNCE}
+            log(f"Detected: {p.name}")
+        else:
+            _pending[p]["seen"] = time.time()
+            _pending[p]["ready_at"] = time.time() + DEBOUNCE
+            _pending[p]["attempts"] = 0
 
 
 def _stable_size(p, settle=0.5):
@@ -140,11 +157,14 @@ def _parse_output_name(stdout):
 def _convert(path):
     """Convert one file. Returns Path on success, 'busy' when the lock is held
     elsewhere (retryable, never a failure), None on real failure."""
-    args = [sys.executable, str(CONVERT), str(path)]
+    if not _safe_inbox_path(path):
+        log(f"Rejected unsafe inbox path: {path}")
+        return None
+    args = [sys.executable, str(CONVERT), str(path), "--json-result"]
     if path.parent.name.lower() == "2docx":
         args.append("--docx")
     try:
-        result = subprocess.run(args, capture_output=True, text=True,
+        result = subprocess.run(args, capture_output=True, text=True, stdin=subprocess.DEVNULL,
                                 timeout=CONVERT_TIMEOUT)
     except subprocess.TimeoutExpired:
         log(f"Timeout: {path.name}")
@@ -163,10 +183,17 @@ def _convert(path):
         log(f"FAIL: {path.name}: {detail}")
         return None
 
-    name = _parse_output_name(result.stdout)
+    try:
+        payload = json.loads(result.stdout)
+        name = payload["output"] if isinstance(payload, dict) else None
+    except (ValueError, KeyError, TypeError):
+        name = None
+    if (not isinstance(name, str) or not name or name in (".", "..")
+            or "/" in name or "\\" in name or "\0" in name
+            or not name.endswith(".md")):
+        name = None
     out = RESEARCH / name if name else None
     if out and out.exists():
-        path.unlink(missing_ok=True)
         return out
     log(f"FAIL: {path.name}: conversion reported success but no output file")
     return None
@@ -204,20 +231,103 @@ def _quality_report(path):
 
 
 def _move_failed(path):
-    try:
-        FAILED.mkdir(parents=True, exist_ok=True)
-        dest = _unique_path(FAILED, path.name)
-        path.rename(dest)
-        log(f"FAIL: {path.name} moved to {dest.name} after {MAX_ATTEMPTS} attempts")
-        _note_result(path.name, "failed", dest.name)
-    except Exception as e:
-        log(f"Could not move {path.name} to Inbox_Failed: {e}")
+    log(f"FAIL: {path.name} remains in inbox after {MAX_ATTEMPTS} attempts")
+    _note_result(path.name, "failed", "")
+
+
+def _fingerprint(path, max_bytes=None):
+    """Hash the actual file and reject replacement or mutation while reading."""
+    def identity(st):
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        before = identity(os.fstat(source.fileno()))
+        if max_bytes is not None and before[2] > max_bytes:
+            raise ValueError("input too large")
+        total = 0
+        while chunk := source.read(1024 * 1024):
+            total += len(chunk)
+            if max_bytes is not None and total > max_bytes:
+                raise ValueError("input too large")
+            digest.update(chunk)
+        after = identity(os.fstat(source.fileno()))
+    if before != after or after != identity(path.stat()):
+        raise RuntimeError("source changed while hashing")
+    return after, digest.hexdigest()
+
+
+def _dedup_db(path):
+    directory = RESEARCH / ".mark-dawn-processed"
+    if directory.resolve().is_relative_to(INBOX.resolve()):
+        raise RuntimeError("processed state must be outside the inbox")
+    directory.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(os.fsencode(str(path.absolute()))).hexdigest()
+    return directory / (key + ".sqlite3")
 
 
 def process_file(path):
-    result = _convert(path)
-    if isinstance(result, str):  # "busy" sentinel — lock held elsewhere
-        return "busy"
+    if not _safe_inbox_path(path):
+        log(f"Rejected unsafe inbox path: {path}")
+        return False
+    try:
+        with closing(sqlite3.connect(_dedup_db(path), timeout=CONVERT_TIMEOUT + 30)) as db, db:
+            db.execute("PRAGMA synchronous=EXTRA")
+            db.execute("CREATE TABLE IF NOT EXISTS processed (source TEXT PRIMARY KEY, digest TEXT NOT NULL, output TEXT NOT NULL)")
+            db.execute("BEGIN IMMEDIATE")
+            if "output_digest" not in {col[1] for col in db.execute("PRAGMA table_info(processed)")}:
+                db.execute("ALTER TABLE processed ADD COLUMN output_digest TEXT")
+            if "docx_digest" not in {col[1] for col in db.execute("PRAGMA table_info(processed)")}:
+                db.execute("ALTER TABLE processed ADD COLUMN docx_digest TEXT")
+            source = str(path.absolute())
+            row = db.execute("SELECT source, digest, output, output_digest, docx_digest FROM processed").fetchone()
+            if row and row[0] != source:
+                raise RuntimeError("processed-state path hash collision")
+            try:
+                if not _safe_inbox_path(path):
+                    return False
+                limit = int(os.environ.get("MARK_DAWN_MAX_INPUT_MB", "200")) * 1024 * 1024
+                before = _fingerprint(path, limit)
+            except RuntimeError:
+                return "changed"
+            if row and row[1] == before[1] and row[3]:
+                try:
+                    docx_ok = path.parent.name.lower() != "2docx" or (
+                        row[4] and _fingerprint(Path(row[2]).with_suffix(".docx"))[1] == row[4])
+                    if docx_ok and _fingerprint(Path(row[2]))[1] == row[3]:
+                        return True
+                except (OSError, RuntimeError):
+                    pass
+            # Numbered collision names can overlap even for different stems.
+            output_db = _dedup_db(path).parent / "output-allocation.sqlite3"
+            with closing(sqlite3.connect(output_db, timeout=CONVERT_TIMEOUT + 30)) as output_lock, output_lock:
+                output_lock.execute("BEGIN IMMEDIATE")
+                if not _safe_inbox_path(path):
+                    return False
+                result = _convert(path)
+            try:
+                after = _fingerprint(path, limit)
+            except (OSError, RuntimeError):
+                return "changed"
+            if before != after:
+                return "changed"
+            if isinstance(result, str):
+                return result
+            if not isinstance(result, Path):
+                return False
+            output_digest = _fingerprint(result)[1]
+            docx_digest = _fingerprint(result.with_suffix(".docx"))[1] if path.parent.name.lower() == "2docx" else None
+            db.execute("INSERT OR REPLACE INTO processed (source, digest, output, output_digest, docx_digest) VALUES (?, ?, ?, ?, ?)",
+                       (source, before[1], str(result.absolute()), output_digest, docx_digest))
+            db.commit()
+    except sqlite3.OperationalError as e:
+        if getattr(e, "sqlite_errorcode", 0) & 0xff in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            log(f"Busy (database lock held), will retry: {path.name}")
+            return "busy"
+        log(f"FAIL: {path.name}: processed state or source unavailable: {e}")
+        return False
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as e:
+        log(f"FAIL: {path.name}: processed state or source unavailable: {e}")
+        return False
     if isinstance(result, Path):
         errors = _quality_report(result)
         if errors:
@@ -236,35 +346,53 @@ def _worker(p, info):
     result = process_file(p)
     if result is True:
         return
-    if isinstance(result, str):  # "busy"
-        info["ready_at"] = time.time() + RETRY_DELAY
+    if isinstance(result, str):
+        info["ready_at"] = time.time() + (DEBOUNCE if result == "changed" else RETRY_DELAY)
+        if result == "changed":
+            info["attempts"] = 0
         with _pending_lock:
-            _pending[p] = info
+            _pending.setdefault(p, info)
         return
     info["attempts"] += 1
     if info["attempts"] < MAX_ATTEMPTS:
         info["ready_at"] = time.time() + RETRY_DELAY * info["attempts"]
         with _pending_lock:
-            _pending[p] = info
+            _pending.setdefault(p, info)
         log(f"Retry {info['attempts']}/{MAX_ATTEMPTS} in "
             f"{int(RETRY_DELAY * info['attempts'])}s: {p.name}")
     else:
         _move_failed(p)
 
 
+def _requeue_if_absent(p, info, ready_at):
+    with _pending_lock:
+        if p not in _pending:
+            info["ready_at"] = ready_at
+            _pending[p] = info
+
+
 def _process_pending(now):
     """One sweep of the pending queue. Returns the number of files handled."""
     handled = 0
-    for p, info in list(_pending.items()):
-        if not p.exists():
-            _pending.pop(p, None)
+    with _pending_lock:
+        pending = list(_pending.items())
+    for p, info in pending:
+        if not _safe_inbox_path(p):
+            with _pending_lock:
+                if _pending.get(p) is info:
+                    _pending.pop(p, None)
             continue
         if now < info["ready_at"]:
             continue
         if not _stable_size(p):
-            info["ready_at"] = now + 1.0
+            with _pending_lock:
+                if _pending.get(p) is info and now >= info["ready_at"]:
+                    info["ready_at"] = now + 1.0
             continue
-        _pending.pop(p, None)
+        with _pending_lock:
+            if _pending.get(p) is not info or now < info["ready_at"]:
+                continue
+            _pending.pop(p, None)
         handled += 1
         _state["status"] = "converting"
         _state["current"] = p.name
@@ -275,17 +403,19 @@ def _process_pending(now):
         _save_state()
         if result is True:
             continue
-        if isinstance(result, str):  # "busy" — lock held, not a failure
-            # Another conversion holds the lock for this stem — the file is
-            # fine, so it never counts toward the Failed move. Reschedule
-            # without touching the attempt counter.
-            info["ready_at"] = now + RETRY_DELAY
-            _pending[p] = info
+        if isinstance(result, str):
+            # Busy and changed inputs are rescheduled without counting a failure.
+            info["ready_at"] = time.time() + (DEBOUNCE if result == "changed" else RETRY_DELAY)
+            if result == "changed":
+                info["attempts"] = 0
+            with _pending_lock:
+                _pending.setdefault(p, info)
             continue
         info["attempts"] += 1
         if info["attempts"] < MAX_ATTEMPTS:
-            info["ready_at"] = now + RETRY_DELAY * info["attempts"]
-            _pending[p] = info
+            info["ready_at"] = time.time() + RETRY_DELAY * info["attempts"]
+            with _pending_lock:
+                _pending.setdefault(p, info)
             log(f"Retry {info['attempts']}/{MAX_ATTEMPTS} in "
                 f"{int(RETRY_DELAY * info['attempts'])}s: {p.name}")
         else:
@@ -295,25 +425,10 @@ def _process_pending(now):
 
 def _backlog():
     """Pick up files that were already in the inbox before we started."""
-    # Load saved attempt counts from a previous run.
-    global _restored
-    try:
-        if STATE_FILE and STATE_FILE.is_file():
-            data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
-            for q in data.get("queue", []) or []:
-                _restored[q["path"]] = q
-    except Exception:
-        _restored = {}
-
     try:
         for p in INBOX.rglob("*"):
             if p.is_file():
                 _touch(p)
-                if str(p) in _restored:
-                    saved = _restored[str(p)]
-                    if p in _pending:
-                        _pending[p]["attempts"] = int(saved.get("attempts", 0))
-                        _pending[p]["ready_at"] = float(saved.get("ready_at", _pending[p]["ready_at"]))
     except Exception as e:
         log(f"Backlog scan error: {e}")
     if _pending:
@@ -365,8 +480,9 @@ class _StatusHandler(http.server.BaseHTTPRequestHandler):
 
 def _start_status_server(port):
     try:
-        httpd = socketserver.ThreadingTCPServer(("0.0.0.0", port), _StatusHandler)
+        httpd = socketserver.ThreadingTCPServer(("127.0.0.1", port), _StatusHandler)
         httpd.daemon_threads = True
+        log(f"Status endpoint: http://127.0.0.1:{port}/status")
         httpd.serve_forever()
     except Exception as e:
         log(f"Status server failed to start on port {port}: {e}")
@@ -377,7 +493,7 @@ def main():
     global _STOP
     signal.signal(signal.SIGTERM, _request_stop)
     signal.signal(signal.SIGINT, _request_stop)
-    for d in (INBOX, RESEARCH, FAILED):
+    for d in (INBOX, RESEARCH):
         d.mkdir(parents=True, exist_ok=True)
 
     if PID_FILE:
@@ -392,7 +508,7 @@ def main():
     log(f"mark-dawn watcher started (PID {os.getpid()})")
     log(f"Watching: {INBOX} (recursive)")
     log(f"Output:   {RESEARCH}")
-    log(f"Failed:   {FAILED}")
+    log("Failed inputs remain in the inbox")
     _save_state()
 
     handler = InboxHandler()
@@ -410,7 +526,7 @@ def main():
     status_port = int(os.environ.get("MARK_DAWN_STATUS_PORT", "0"))
     if status_port > 0:
         threading.Thread(target=_start_status_server, args=(status_port,), daemon=True).start()
-        log(f"Status endpoint: http://0.0.0.0:{status_port}/status")
+
 
     _backlog()
 
@@ -427,7 +543,7 @@ def main():
                 ready = []
                 with _pending_lock:
                     for p, info in list(_pending.items()):
-                        if not p.exists():
+                        if not _safe_inbox_path(p):
                             del _pending[p]
                             continue
                         if now < info["ready_at"]:
@@ -439,9 +555,7 @@ def main():
                         ready.append((p, info))
                 for p, info in ready:
                     if len(_inflight) >= workers:
-                        info["ready_at"] = now + 1.0
-                        with _pending_lock:
-                            _pending[p] = info
+                        _requeue_if_absent(p, info, now + 1.0)
                         continue
                     fut = _executor.submit(_worker, p, info)
                     _inflight[fut] = p

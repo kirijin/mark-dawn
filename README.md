@@ -65,7 +65,28 @@ Drop a file into `Inbox/` (or `Inbox/2docx/` for DOCX, `Inbox/2md/` for explicit
 | Office / html / csv / rtf | markitdown |
 | plugins | `HANDLERS` registry (see below) |
 
-Output lands in `Research/`. Original removed on success, moved to `Inbox_Failed/` on failure.
+Output lands in `Research/`; originals remain in `Inbox/` on success and failure.
+The watcher records each successful source path and content hash in
+`Research/.mark-dawn-processed/`, outside the inbox. Unchanged successful inputs
+are skipped on later events and restarts; changed inputs and inputs whose output
+is missing are converted again. Keep this directory to retain the history. If
+the history cannot be written, conversion is not recorded as successful and may
+be retried, producing another output. After three failed attempts the watcher
+logs the failure and leaves the original in place; edit the file or restart the
+watcher to retry. The output directory must be outside the inbox. Watcher
+conversions are serialized to prevent output-name collisions.
+
+Security model: the converter refuses symlinked inputs (O_NOFOLLOW where the
+platform provides it) and snapshots from one open descriptor with a size cap.
+A path swapped for a symlink between check and open fails the conversion
+instead of being widened to its target. Mutation during the read and
+replacement after the snapshot are detected by descriptor-identity checks
+before publication. A different regular file swapped in before the open
+converts as itself, faithful to the bytes at the path — so keep the inbox
+writable only by trusted users. On Windows, an existing converter lock with
+a PID is treated as live because process liveness cannot be checked safely via
+`os.kill`; stale lock files may require manual removal after verifying the owner
+is no longer running.
 
 ### Pipeline
 
@@ -129,9 +150,9 @@ Add a handler without touching core: drop a module into `~/.config/mark-dawn/plu
 
 ### OCR
 
-Six languages by default: `eng+rus+fra+deu+chi_sim+jpn`. Set via `MARK_DAWN_LANGS=eng+spa+ara+por`. Codes are Tesseract-style and mapped to RapidOCR types internally — no separate language pack install.
+Six languages by default: `eng+rus+fra+deu+chi_sim+jpn`. Set via `MARK_DAWN_LANGS=eng+spa+ara+por`. Codes are Tesseract-style and mapped to RapidOCR types internally — no separate language pack install. RapidOCR loads one recognition model per run (the first non-English configured language wins), so mixed-script pages are best-effort rather than simultaneously multilingual.
 
-Digital vs scanned PDF detection: MuPDF measures average text chars/page. Above 100 → digital (fast path). At or below → render at 200 DPI and OCR. Scanned renders capped at 50 pages (`MARK_DAWN_MAX_PAGES`), max dimension 2400px (`MARK_DAWN_MAX_DIM`).
+Digital vs scanned PDF detection: MuPDF measures average text chars/page. Above 100 → digital (fast path). At or below → render at 200 DPI and OCR. PDFs and DjVu files exceeding 50 pages (`MARK_DAWN_MAX_PAGES`) are rejected rather than truncated. DjVu conversion requires a readable page count. Rendered images have a max dimension of 2400px (`MARK_DAWN_MAX_DIM`). OCR page errors and empty aggregate text fail conversion; individual blank pages are allowed.
 
 ## Configuration
 
@@ -143,8 +164,8 @@ Environment variables (also `mark-dawn config set --data-dir ~/Docs --langs eng+
 | `MARK_DAWN_LANGS` | `eng+rus+fra+deu+chi_sim+jpn` | OCR languages |
 | `MARK_DAWN_INBOX_DIR` | `$DATA_DIR/Inbox` | input watch folder |
 | `MARK_DAWN_OUT_DIR` | `$DATA_DIR/Research` | output destination |
-| `MARK_DAWN_FAILED_DIR` | `$DATA_DIR/Inbox_Failed` | failed conversions |
-| `MARK_DAWN_MAX_PAGES` | `50` | max PDF pages |
+| `MARK_DAWN_FAILED_DIR` | `$DATA_DIR/Inbox_Failed` | legacy failed-input directory (watcher retains originals) |
+| `MARK_DAWN_MAX_PAGES` | `50` | maximum PDF or DjVu pages; larger files are rejected |
 | `MARK_DAWN_MAX_DIM` | `2400` | max image dimension (px) |
 | `MARK_DAWN_DESKEW` | `1` | deskew tilted pages before OCR (0 = off) |
 | `MARK_DAWN_RTL` | `1` | flip RTL text to logical order (0 = off) |
@@ -158,7 +179,9 @@ Environment variables (also `mark-dawn config set --data-dir ~/Docs --langs eng+
 | `MARK_DAWN_LLM_CLEANUP` | unset | enable LLM cleanup (`1`) |
 | `MARK_DAWN_PLUGIN_DIR` | `~/.config/mark-dawn/plugins` | plugin discovery |
 | `MARK_DAWN_PLUGINS` | unset | comma-separated plugin modules |
-| `MARK_DAWN_IMAGE` | `docker.io/kirijin/mark-dawn:latest` | container image |
+| `MARK_DAWN_IMAGE` | `docker.io/U2/mark-dawn:latest` | container image |
+
+Linux and macOS-container launchers forward these toggles into the container when set on the host. Plugin directories need a volume mount and are not forwarded.
 
 ## Build locally
 

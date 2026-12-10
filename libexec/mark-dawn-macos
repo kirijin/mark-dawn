@@ -24,20 +24,114 @@ LANGS="${MARK_DAWN_LANGS:-eng+rus+fra+deu+chi_sim+jpn}"
 
 mkdir -p "$LOG_DIR" "$CONFIG_DIR"
 
-# shellcheck disable=SC1090  # dynamic config source by design
+# Legacy values support only shell quoting/escapes and the HOME variable; no eval.
+parse_legacy_value() {
+    local raw=$value result='' quote='' char next rest i=0 closed=0
+    if [[ ${raw:0:1} == '"' || ${raw:0:1} == "'" ]]; then
+        quote=${raw:0:1}
+        i=1
+    fi
+    while [[ $i -lt ${#raw} ]]; do
+        char=${raw:i:1}
+        if [[ -n $quote && $char == "$quote" ]]; then
+            closed=1
+            i=$((i + 1))
+            break
+        fi
+        if [[ $quote != "'" && $char == \\ ]]; then
+            next=${raw:i+1:1}
+            if [[ -z $next ]]; then
+                printf 'Invalid legacy config value for %s; migrate to a literal value.\n' "$key" >&2
+                return 1
+            fi
+            if [[ -z $quote || $next == '"' || $next == '$' || $next == '`' || $next == \\ ]]; then
+                result+=$next
+                i=$((i + 2))
+                continue
+            fi
+        fi
+        if [[ $quote != "'" && $char == '$' ]]; then
+            rest=${raw:i}
+            if [[ $rest == "\${HOME}"* ]]; then
+                result+=$HOME
+                i=$((i + 7))
+                continue
+            elif [[ $rest == "\$HOME"* && ! ${rest:5:1} =~ [a-zA-Z0-9_] ]]; then
+                result+=$HOME
+                i=$((i + 5))
+                continue
+            fi
+        fi
+        result+=$char
+        i=$((i + 1))
+    done
+    if [[ -n $quote && ( $closed == 0 || $i -ne ${#raw} ) ]]; then
+        printf 'Invalid legacy config value for %s; migrate to a literal value.\n' "$key" >&2
+        return 1
+    fi
+    value=$result
+}
+
+# Config is data, never shell code. V2 values use percent encoding.
+read_config() {
+    local line key value version=1
+    [[ -f "$CONFIG_FILE" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == '# mark-dawn config v2' ]]; then version=2; continue; fi
+        case "$line" in
+            image=*|data_dir=*|langs=*) ;;
+            *) continue ;;
+        esac
+        key=${line%%=*}
+        value=${line#*=}
+        if [[ $version == 2 ]]; then
+            if [[ ( "$value" == \"*\" || "$value" == \'*\' ) && ${#value} -ge 2 ]]; then
+                value=${value:1:${#value}-2}
+            fi
+            value=${value//%0A/$'\n'}
+            value=${value//%0D/$'\r'}
+            value=${value//%22/\"}
+            value=${value//%24/\$}
+            value=${value//%60/\`}
+            value=${value//%5C/\\}
+            value=${value//%25/%}
+        else
+            parse_legacy_value || return 1
+        fi
+        case "$key" in
+            image) image=$value ;;
+            data_dir) data_dir=$value ;;
+            langs) langs=$value ;;
+        esac
+    done < "$CONFIG_FILE"
+}
+
+write_config_value() {
+    local value=$2
+    value=${value//%/%25}
+    value=${value//\"/%22}
+    value=${value//\$/%24}
+    value=${value//\`/%60}
+    value=${value//\\/%5C}
+    value=${value//$'\n'/%0A}
+    value=${value//$'\r'/%0D}
+    printf '%s="%s"\n' "$1" "$value"
+}
+
 # --- Config ---------------------------------------------------------------
 load_config() {
-    [[ -f "$CONFIG_FILE" ]] && source "$CONFIG_FILE"
+    read_config
     DATA_DIR="${MARK_DAWN_DATA_DIR:-${data_dir:-$DATA_DIR}}"
     LANGS="${MARK_DAWN_LANGS:-${langs:-$LANGS}}"
 }
 
 save_config() {
-    cat > "$CONFIG_FILE" <<EOF
-# mark-dawn configuration — generated $(date)
-data_dir="$DATA_DIR"
-langs="$LANGS"
-EOF
+    {
+        printf '%s\n' '# mark-dawn config v2'
+        if [[ -n "${image:-}" ]]; then write_config_value image "$image"; fi
+        write_config_value data_dir "$DATA_DIR"
+        write_config_value langs "$LANGS"
+    } > "$CONFIG_FILE"
     chmod 600 "$CONFIG_FILE"
 }
 
@@ -110,15 +204,13 @@ cmd_restart() {
 }
 
 cmd_convert() {
-    [[ $# -eq 0 ]] && { echo "Usage: mark-dawn convert FILE [--docx]"; exit 1; }
+    [[ $# -eq 0 ]] && { echo "Usage: mark-dawn convert FILE [--docx] [--langs LANGS]"; exit 1; }
     file_path=$(realpath "$1")
     [[ ! -f "$file_path" ]] && { err "File not found: $1"; exit 1; }
     shift
-    want_docx=""
-    for a in "$@"; do [[ "$a" == "--docx" ]] && want_docx="--docx"; done
     ensure_dirs 2>/dev/null || true
     export_pipeline_env
-    "$CONVERTER" "$file_path" $want_docx
+    "$CONVERTER" "$file_path" "$@"
 }
 
 cmd_logs() {
@@ -189,6 +281,16 @@ cmd_update() {
     cmd_restart
 }
 
+xml_escape() {
+    local value=$1
+    value=${value//&/\&amp;}
+    value=${value//</\&lt;}
+    value=${value//>/\&gt;}
+    value=${value//\"/\&quot;}
+    value=${value//\'/\&apos;}
+    printf '%s' "$value"
+}
+
 cmd_install_service() {
     ensure_dirs
     mkdir -p "$(dirname "$PLIST_PATH")"
@@ -196,6 +298,17 @@ cmd_install_service() {
     # (the shebang would resolve to /usr/bin/python3, which lacks the deps)
     # and give the process a PATH that includes venv + Homebrew binaries.
     BREW_PREFIX="$(brew --prefix 2>/dev/null || echo /opt/homebrew)"
+    local DATA_DIR="$DATA_DIR" LANGS="$LANGS" LOG_DIR="$LOG_DIR" LOG_FILE="$LOG_FILE"
+    local VENV_DIR="$VENV_DIR" WATCHER="$WATCHER" CONVERTER="$CONVERTER" BREW_PREFIX="$BREW_PREFIX" max_pages
+    DATA_DIR=$(xml_escape "$DATA_DIR")
+    LANGS=$(xml_escape "$LANGS")
+    LOG_DIR=$(xml_escape "$LOG_DIR")
+    LOG_FILE=$(xml_escape "$LOG_FILE")
+    VENV_DIR=$(xml_escape "$VENV_DIR")
+    WATCHER=$(xml_escape "$WATCHER")
+    CONVERTER=$(xml_escape "$CONVERTER")
+    BREW_PREFIX=$(xml_escape "$BREW_PREFIX")
+    max_pages=$(xml_escape "${MARK_DAWN_MAX_PAGES:-50}")
     # Generate plist from template with real paths substituted
     /usr/libexec/PlistBuddy -c "Clear dict" "$PLIST_PATH" 2>/dev/null || true
     cat > "$PLIST_PATH" <<PLIST
@@ -225,6 +338,8 @@ cmd_install_service() {
         <string>${CONVERTER}</string>
         <key>MARK_DAWN_LANGS</key>
         <string>${LANGS}</string>
+        <key>MARK_DAWN_MAX_PAGES</key>
+        <string>${max_pages}</string>
         <key>MARK_DAWN_STATE_FILE</key>
         <string>${LOG_DIR}/state.json</string>
     </dict>

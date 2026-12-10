@@ -28,6 +28,7 @@ while [[ $# -gt 0 ]]; do
     case "$1" in
         --langs)        ARG_LANGS="$2"; shift 2 ;;
         --data-dir)     ARG_DATA_DIR="$2"; shift 2 ;;
+        --install-dir)  INSTALL_DIR="$2"; LAUNCHER_PATH="$INSTALL_DIR/mark-dawn"; shift 2 ;;
         --uninstall)    ARG_UNINSTALL=true; shift ;;
         --force)        ARG_FORCE=true; shift ;;
         --help|-h)      ARG_HELP=true; shift ;;
@@ -44,6 +45,7 @@ mark-dawn macOS installer (26+, Apple Container) — usage:
 Options:
   --langs LANG1+LANG2  OCR languages (set via env var at runtime; for reference)
   --data-dir PATH      Data directory (default: ~/Documents)
+  --install-dir PATH   Launcher directory (default: ~/.local/bin)
   --force              Force re-pull image
   --uninstall          Remove launcher and config
   --help, -h           Show this help
@@ -149,11 +151,8 @@ step "2/5" "Checking container CLI..."
 if command -v container &>/dev/null; then
     info "Apple Container CLI found"
     CONTAINER_CMD="container"
-elif command -v podman &>/dev/null; then
-    warn "Apple Container not found. Fallback to podman (heavier)."
-    CONTAINER_CMD="podman"
 else
-    fail "No container runtime found. Install Apple Container or podman first."
+    fail "Apple Container CLI not found. Install Apple Container first; the launcher does not support podman."
 fi
 ok "Container: $CONTAINER_CMD"
 
@@ -246,7 +245,8 @@ mkdir -p "$DATA_DIR/Inbox" "$DATA_DIR/Research" "$DATA_DIR/Inbox_Failed" \
          "$DATA_DIR/Inbox/2md" "$DATA_DIR/Inbox/2docx"
 
 # PATH
-EXPORT_LINE='export PATH="$HOME/.local/bin:$PATH"'
+printf -v QUOTED_INSTALL_DIR '%q' "$INSTALL_DIR"
+EXPORT_LINE="export PATH=$QUOTED_INSTALL_DIR:\$PATH"
 case ":$PATH:" in
     *":$INSTALL_DIR:"*) ok "$INSTALL_DIR already in PATH" ;;
     *)

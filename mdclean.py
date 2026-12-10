@@ -40,7 +40,7 @@ from __future__ import annotations
 import argparse
 import re
 import sys
-import unicodedata
+
 from pathlib import Path
 
 __all__ = ["clean", "analyze", "split_pages", "render_frontmatter", "main"]
@@ -72,7 +72,7 @@ NOISE_HEADING = re.compile(
 # A bare number, optionally dash-wrapped: a page number, not content.
 PAGE_NUM = re.compile(r"^[ \t]*(?:[-–—]{1,2}[ \t]*)?\d{1,4}[ \t]*(?:[-–—]{1,2})?[ \t]*$")
 
-FENCE = re.compile(r"^[ \t]*(`{3,}|~{3,})[ \t]*(\S*)")
+FENCE = re.compile(r"^([ \t]*(?:>[ \t]*)*(?:[-+*][ \t]+|\d{1,9}[.)][ \t]+)?)(`{3,}|~{3,})([^\r\n]*)$")
 LIST_ITEM = re.compile(r"^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+\S")
 QUOTE = re.compile(r"^[ \t]*>")
 TABLE_ROW = re.compile(r"^[ \t]*\|")
@@ -117,6 +117,60 @@ REPEAT_RATIO = 0.6
 MIN_SYNTH_CHARS = 600
 
 
+def _fence_ranges(text):
+    """Yield offsets, opening line and info for complete or unclosed fences."""
+    offset = 0
+    opened = None
+    for number, line in enumerate(text.splitlines(keepends=True), 1):
+        raw = line.rstrip("\r\n")
+        if opened is not None and opened[4]:
+            remainder = raw
+            for _ in range(opened[4]):
+                quote = re.match(r'^ {0,3}>[ \t]?', remainder)
+                if not quote:
+                    yield opened[0], offset, opened[1], opened[3]
+                    opened = None
+                    break
+                remainder = remainder[quote.end():]
+        m = FENCE.match(raw)
+        if opened is None and m:
+            prefix, run, info = m.groups()
+            if run[0] != '`' or '`' not in info:
+                quote_depth = prefix.count('>')
+                after_quote = prefix.rsplit('>', 1)[-1]
+                if quote_depth and after_quote.startswith((' ', '\t')):
+                    after_quote = after_quote[1:]
+                list_marker = re.search(r'(?:[-+*]|\d{1,9}[.)])[ \t]+$', after_quote)
+                list_indent = len(after_quote.expandtabs(4)) if list_marker else 0
+                opened = (offset, number, run, info.strip(), quote_depth, list_indent)
+        elif opened is not None and m:
+            start, number0, run, info, quote_depth, list_indent = opened
+            prefix, closing, suffix = m.groups()
+            after_quote = prefix.rsplit('>', 1)[-1]
+            if quote_depth and after_quote.startswith((' ', '\t')):
+                after_quote = after_quote[1:]
+            indent = len(after_quote.expandtabs(4))
+            if (prefix.count('>') == quote_depth and not after_quote.strip()
+                    and list_indent <= indent <= list_indent + 3
+                    and closing[0] == run[0]
+                    and len(closing) >= len(run) and not suffix.strip()):
+                yield start, offset + len(line), number0, info
+                opened = None
+        offset += len(line)
+    if opened is not None:
+        start, number0, _run, info, _depth, _indent = opened
+        yield start, len(text), number0, info
+
+
+def _mask_fences(text):
+    chars = list(text)
+    for start, end, _line, _info in _fence_ranges(text):
+        for i in range(start, end):
+            if chars[i] not in '\r\n':
+                chars[i] = ' '
+    return ''.join(chars)
+
+
 # ---------------------------------------------------------------------------
 # Page structure
 # ---------------------------------------------------------------------------
@@ -129,24 +183,24 @@ def split_pages(text: str):
     and pymupdf4llm's `-----` page separators. Anything else is a single
     unlabeled page.
     """
-    match = PAGE_MARK.search(text) or PAGE_COMMENT.search(text)
-    pattern = PAGE_MARK if PAGE_MARK.search(text) else PAGE_COMMENT
+    masked = _mask_fences(text)
+    match = PAGE_MARK.search(masked) or PAGE_COMMENT.search(masked)
+    pattern = PAGE_MARK if PAGE_MARK.search(masked) else PAGE_COMMENT
     if match:
-        parts = pattern.split(text)
+        matches = list(pattern.finditer(masked))
         pages = []
-        head = parts[0].strip()
+        head = text[:matches[0].start()].strip()
         if head:
             pages.append((None, head))
-        for i in range(1, len(parts) - 1, 2):
-            pages.append((int(parts[i]), parts[i + 1]))
+        for i, marker in enumerate(matches):
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
+            pages.append((int(marker.group(1)), text[marker.end():end]))
         return pages
-    if PDF_BREAK.search(text):
-        return [(None, chunk) for chunk in PDF_BREAK.split(text)]
     return [(None, text)]
 
 
 def _page_lines(body: str):
-    return [ln.rstrip() for ln in body.splitlines()]
+    return body.splitlines()
 
 
 def _body_lines(lines):
@@ -164,22 +218,8 @@ def _norm(s: str) -> str:
 
 
 def _page_key(s: str) -> str:
-    """Boundary-line key, with folio digits neutralised.
-
-    A footer like "1 Vol. 12, No. 3" differs per page only in its page
-    number, so the key must collapse digits or repetition detection never
-    fires. Collapsing digits *everywhere* is wrong: it would equate
-    "Paragraph 1 continues" with "Paragraph 2 continues". So digits are
-    neutralised only when the line is folio-shaped — a number at its start
-    or at its end.
-    """
-    norm = _norm(s)
-    stripped = norm.rstrip(".,;:)]}\"'")
-    starts_folio = bool(re.match(r"^\d{1,4}\b", norm))
-    ends_folio = bool(re.search(r"\b\d{1,4}$", stripped))
-    if not (starts_folio or ends_folio):
-        return norm
-    return re.sub(r"\b\d{1,4}\b", "#", norm)
+    """Only identical boundary text is evidence of repetition."""
+    return _norm(s)
 
 
 # ---------------------------------------------------------------------------
@@ -199,15 +239,14 @@ def _repeated_boundary_lines(pages):
 
     def tally(which):
         counts = {}
-        for _num, body in pages:
-            # Folio lines are dropped before tallying, otherwise the page
-            # number is picked as the footer and the real footer survives.
-            lines = _body_lines(_strip_page_numbers(_page_lines(body)))
+        for num, body in pages:
+            lines = _body_lines(_strip_page_numbers(_page_lines(body), num, marker=False))
             if not lines:
                 continue
             seen = set()
             for candidate in ([lines[0]] if which == "head" else [lines[-1]]):
-                if len(candidate) > 120 or HEADING.match(candidate):
+                if (len(candidate) > 120 or HEADING.match(candidate)
+                        or HTML_COMMENT.match(candidate) or PAGE_NUM.match(candidate)):
                     continue
                 seen.add(_page_key(candidate))
             for key in seen:
@@ -218,17 +257,29 @@ def _repeated_boundary_lines(pages):
 
 
 def _strip_repeated(lines, headers, footers):
-    out = []
-    for ln in lines:
-        key = _page_key(ln)
-        if key and (key in headers or key in footers):
-            continue
-        out.append(ln)
+    out = list(lines)
+    nonblank = [i for i, ln in enumerate(out) if ln.strip()
+                and ln != '<!-- mdclean: folio removed -->']
+    if nonblank and _page_key(out[nonblank[0]]) in headers:
+        out[nonblank[0]] = '<!-- mdclean: header removed -->'
+    if nonblank and _page_key(out[nonblank[-1]]) in footers:
+        out[nonblank[-1]] = '<!-- mdclean: footer removed -->'
     return out
 
 
-def _strip_page_numbers(lines):
-    return [ln for ln in lines if not PAGE_NUM.match(ln)]
+def _strip_page_numbers(lines, number, *, marker=True):
+    out = list(lines)
+    if number is None:
+        return out
+    if marker and '<!-- mdclean: folio removed -->' in out:
+        return out
+    nonblank = [i for i, ln in enumerate(out) if ln.strip()
+                and ln not in ('<!-- mdclean: header removed -->',
+                               '<!-- mdclean: footer removed -->')]
+    for i in set(nonblank[:1] + nonblank[-1:]):
+        if PAGE_NUM.fullmatch(out[i]) and int(re.search(r'\d+', out[i]).group()) == number:
+            out[i] = '<!-- mdclean: folio removed -->' if marker else ''
+    return out
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +294,8 @@ def _is_wrappable(ln: str) -> bool:
     if HEADING.match(ln) or LIST_ITEM.match(ln) or QUOTE.match(ln):
         return False
     if TABLE_ROW.match(ln) or HTML_COMMENT.match(ln) or HR.match(ln):
+        return False
+    if ln.startswith(('    ', '\t')):
         return False
     if FENCE.match(ln):
         return False
@@ -303,6 +356,12 @@ def _join_paragraphs(lines):
             flush()
             out.append(ln)
             continue
+        if ln.endswith(('  ', '\\')):
+            if buffer is not None:
+                ln = buffer + ' ' + ln.lstrip()
+                buffer = None
+            out.append(ln)
+            continue
         stripped = ln.strip()
         # A caption starts its own block even when the source gave it no
         # blank line above — fusing "Figure 3 ..." into body prose is the
@@ -353,6 +412,31 @@ def _clean_heading_text(text: str) -> str:
     Returns '' when the heading is made only of markers.
     """
     text = text.strip()
+    # Protect code spans before removing emphasis, including multi-backtick runs.
+    protected = []
+    runs = list(re.finditer(r'(?<!`)`+(?!`)', text))
+    i = 0
+    while i < len(runs):
+        opening = runs[i]
+        preceding = text[:opening.start()]
+        if (len(preceding) - len(preceding.rstrip('\\'))) % 2:
+            i += 1
+            continue
+        j = i + 1
+        while j < len(runs) and len(runs[j].group()) != len(opening.group()):
+            j += 1
+        if j == len(runs):
+            i += 1
+            continue
+        protected.append((opening.start(), runs[j].end()))
+        i = j + 1
+    originals = []
+    for start, end in reversed(protected):
+        token = 'MDCLEANCODE%dTOKEN' % len(originals)
+        while token in text:
+            token += 'X'
+        originals.append((token, text[start:end]))
+        text = text[:start] + token + text[end:]
     prev = None
     while prev != text:
         prev = text
@@ -361,10 +445,12 @@ def _clean_heading_text(text: str) -> str:
     text = re.sub(r"(?<!\w)__(.+?)__(?!\w)", r"\1", text)
     text = re.sub(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", r"\1", text)
     text = re.sub(r"(?<!\w)_(?!_)(.+?)(?<!_)_(?!\w)", r"\1", text)
-    text = re.sub(r"`([^`]+)`", r"\1", text)
+
     text = text.strip()
     if text and set(text) <= set("*_`~ \t"):
         return ""
+    for token, original in originals:
+        text = text.replace(token, original)
     return text
 
 
@@ -443,9 +529,22 @@ def _cells(row: str):
     s = row.strip()
     if s.startswith("|"):
         s = s[1:]
-    if s.endswith("|"):
-        s = s[:-1]
-    return [c.strip() for c in s.split("|")]
+    cells = []
+    start = 0
+    for i, char in enumerate(s):
+        if char != '|':
+            continue
+        backslashes = 0
+        j = i - 1
+        while j >= 0 and s[j] == '\\':
+            backslashes += 1
+            j -= 1
+        if backslashes % 2 == 0:
+            cells.append(s[start:i].strip())
+            start = i + 1
+    if start < len(s) or not s.endswith('|'):
+        cells.append(s[start:].strip())
+    return cells
 
 
 def _render_row(cells):
@@ -473,10 +572,8 @@ def _normalize_tables(lines):
         width = max(width, len(rows[0]))
         rows = [r + [""] * (width - len(r)) for r in rows]
         sep = ["---"] * width
-        if len(rows) > 1 and not all(set(c) <= set("-: ") for c in rows[1]):
+        if len(rows) > 1 and not all(re.fullmatch(r':?-+:?', c) for c in rows[1]):
             rows.insert(1, sep)
-        elif len(rows) > 1:
-            rows[1] = sep
         out.extend(_render_row(r) for r in rows)
     return out
 
@@ -507,38 +604,35 @@ def _italicize_captions(lines):
 def clean(text: str, *, ocr: bool = False, meta=None, title=None,
           join_lines: bool = True, normalize_tables: bool = True) -> str:
     """Normalize converted Markdown for downstream navigation and RAG."""
-    text = unicodedata.normalize("NFKC", text)
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-
-    # Already-processed input: strip the frontmatter before re-normalizing, so
-    # a second pass does not eat the YAML block and turn its `---` fences into
-    # prose. `meta` re-supplies it, or the original is preserved verbatim.
+    # Remove frontmatter before identifying Markdown fences inside the body.
     existing_fm = None
-    if text.startswith("---\n"):
-        end = text.find("\n---\n", 4)
-        if end != -1:
-            existing_fm = text[4:end]
-            text = text[end + 5:]
+    fm = re.match(r'\A---\r?\n(.*?)\r?\n---\r?\n', text, re.S)
+    if fm:
+        existing_fm = fm.group(1).replace('\r\n', '\n').replace('\r', '\n')
+        text = text[fm.end():]
 
-    # De-hyphenate words broken across a line end, before anything else.
-    text = re.sub(r"(\w)-\n(\w)", r"\1\2", text)
+    # Protect complete fenced spans before any normalization or page splitting.
+    fences = []
+    pieces = []
+    pos = 0
+    for start, end, _line, _info in _fence_ranges(text):
+        token = '<!-- mdclean-fence-%d -->' % len(fences)
+        while token in text:
+            token = token.replace('-->', '-x -->')
+        pieces.extend((text[pos:start], token + '\n'))
+        fences.append((token, text[start:end]))
+        pos = end
+    pieces.append(text[pos:])
+    text = ''.join(pieces).replace("\r\n", "\n").replace("\r", "\n")
+
 
     pages = split_pages(text)
     multi = len(pages) > 1
 
-    headers, footers = _repeated_boundary_lines(pages)
-    cleaned_pages = []
-    for _num, body in pages:
-        lines = _page_lines(body)
-        if multi:
-            # Folio removal is only meaningful when the input actually has
-            # page structure. On a single-page document a bare numeric line
-            # ("42", a year, a data value) is content, not a page number.
-            lines = _strip_page_numbers(lines)
-        lines = _strip_repeated(lines, headers, footers)
-        cleaned_pages.append(lines)
+    # Repetition and page position alone do not prove a line is disposable.
+    cleaned_pages = [_page_lines(body) for _num, body in pages]
 
-    if multi:
+    if multi or pages[0][0] is not None:
         # Rebuild with page provenance kept as an HTML comment: invisible to
         # heading parsers, readable to a human auditor.
         chunks = []
@@ -566,17 +660,24 @@ def clean(text: str, *, ocr: bool = False, meta=None, title=None,
     lines = _italicize_captions(lines)
 
     body = "\n".join(lines)
-    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    body = re.sub(r"\n{3,}", "\n\n", body).strip('\n')
     # An empty document stays empty. Appending a newline unconditionally made
     # clean() non-idempotent on empty and whitespace-only input.
     if body:
         body += "\n"
 
-    if meta is not None:
-        body = render_frontmatter(meta) + "\n" + body
-    elif existing_fm is not None:
-        # Preserve the original block verbatim rather than regenerating it.
+    for token, original in fences:
+        if original.endswith(('\n', '\r')):
+            body = body.replace(token + '\n', original)
+        else:
+            body = body.replace(token, original)
+
+    if existing_fm is not None:
+        # Preserve source metadata verbatim; conflicting conversion metadata
+        # must not silently overwrite it.
         body = "---\n" + existing_fm + "\n---\n" + body
+    elif meta is not None:
+        body = render_frontmatter(meta) + "\n" + body
     return body
 
 
@@ -607,15 +708,19 @@ def render_frontmatter(meta) -> str:
 # ---------------------------------------------------------------------------
 
 def analyze(text: str, *, max_chapter: int = 5000, max_para: int = 1200):
-    """Return [(severity, code, message), ...] for already-cleaned Markdown."""
+    """Return [(severity, code, message), ...] for the supplied Markdown."""
     found = []
-    lines = text.splitlines()
+    original = text
+    text = _mask_fences(text)
+    lines = [ln if ln.strip() else '' for ln in text.splitlines()]
+    text = '\n'.join(lines)
 
     h1s = [i for i, ln in enumerate(lines, 1) if H1.match(ln)]
     # A short document legitimately has no H1 — a heading is only expected
     # where one was synthesizable. Reporting E001 for a fragment would make
     # the gate noisy on exactly the inputs that are already fine.
-    if not h1s and len(text.strip()) >= MIN_SYNTH_CHARS:
+    body_text = '\n'.join(ln for ln in lines if not HTML_COMMENT.match(ln))
+    if not h1s and len(body_text.strip()) >= MIN_SYNTH_CHARS:
         found.append(("E", "E001", "no H1 heading"))
 
     prev = 0
@@ -623,6 +728,8 @@ def analyze(text: str, *, max_chapter: int = 5000, max_para: int = 1200):
         m = HEADING.match(ln)
         if not m:
             continue
+        if _clean_heading_text(m.group(2)) != m.group(2):
+            found.append(("E", "E006", "emphasis in heading at line %d" % i))
         level = len(m.group(1))
         if prev and level > prev + 1:
             found.append(("E", "E003", "heading level jump H%d -> H%d at line %d"
@@ -639,37 +746,14 @@ def analyze(text: str, *, max_chapter: int = 5000, max_para: int = 1200):
     # Running headers that survived: a short line repeated on many pages.
     # Count per page so a phrase that recurs inside prose is not mistaken for
     # a running header.
-    page_count = max(1, len(re.findall(r"^<!--[ \t]*page[ \t]*\d+", text, re.M)))
-    if page_count >= MIN_PAGE_COUNT_FOR_HEADERS:
-        seen = {}
-        for chunk in re.split(r"^<!--[ \t]*page[ \t]*\d+[^>]*-->[ \t]*$",
-                              text, flags=re.M):
-            lines_in_chunk = [ln.strip() for ln in chunk.splitlines() if ln.strip()]
-            if not lines_in_chunk:
-                continue
-            for candidate in (lines_in_chunk[0], lines_in_chunk[-1]):
-                if len(candidate) > 120 or HEADING.match(candidate):
-                    continue
-                key = _page_key(candidate)
-                seen[key] = seen.get(key, 0) + 1
-        for key, count in seen.items():
-            if key and count / page_count >= REPEAT_RATIO and count >= 3:
-                found.append(("E", "E005", "repeated page boundary line survived: %r"
-                              % key[:60]))
+    headers, footers = _repeated_boundary_lines(split_pages(text))
+    for key in sorted(headers | footers):
+        found.append(("E", "E005", "repeated page boundary line survived: %r"
+                      % key[:60]))
 
-    in_fence = False
-    fence_plain_at = None
-    for i, ln in enumerate(lines, 1):
-        m = FENCE.match(ln)
-        if not m:
-            continue
-        if not in_fence:
-            in_fence = True
-            fence_plain_at = None if m.group(2) else i
-        else:
-            in_fence = False
-            if fence_plain_at:
-                found.append(("W", "W006", "fence without language, line %d" % fence_plain_at))
+    for _start, _end, line, info in _fence_ranges(original):
+        if not info:
+            found.append(("W", "W006", "fence without language, line %d" % line))
 
     # Chapter sizes, split on H2.
     chapter, start = None, 0
@@ -733,7 +817,7 @@ def main(argv=None):
     cleaned = clean(text, title=args.title, join_lines=not args.no_join)
 
     if args.check:
-        findings = analyze(cleaned)
+        findings = analyze(text)
         for severity, code, msg in findings:
             print("%s %s: %s" % (severity, code, msg), file=sys.stderr)
         errors = sum(1 for s, _c, _m in findings if s == "E")

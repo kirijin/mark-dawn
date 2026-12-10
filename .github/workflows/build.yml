@@ -10,6 +10,9 @@ on:
       - 'requirements.txt'
       - 'install.ps1'
       - 'mark-dawn.ps1'
+      - 'tests/**'
+      - 'windows/**'
+      - 'libexec/**'
       - '.github/workflows/build.yml'
     tags: [ 'v*' ]
   workflow_dispatch:
@@ -167,7 +170,7 @@ jobs:
           }
 
   build-and-push:
-    needs: validate
+    needs: [validate, validate-windows, smoke]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -236,7 +239,7 @@ jobs:
           echo "  Tags: ${{ steps.meta.outputs.tags }}"
 
   smoke:
-    needs: build-and-push
+    needs: [validate, validate-windows]
     runs-on: ubuntu-24.04
     name: Container conversion smoke test
     steps:
@@ -255,6 +258,10 @@ jobs:
           tags: mark-dawn:smoke
           cache-from: type=gha
           platforms: linux/amd64
+          no-cache: ${{ github.event.inputs.force_rebuild == 'true' }}
+
+      - name: Verify DjVu tools are present
+        run: docker run --rm mark-dawn:smoke sh -c 'command -v djvutxt && command -v ddjvu && command -v djvused'
 
       - name: Smoke test — container convert lands output on the host
         run: |

@@ -27,15 +27,15 @@ def test_ocr_page_markers_leave_heading_tree():
     assert "First page body." in out and "Second page body." in out
 
 
-def test_single_page_keeps_no_marker():
+def test_single_page_keeps_marker():
     out = mdclean.clean("## Page 1\n\nOnly page.\n")
-    assert "<!-- page" not in out
+    assert "<!-- page 1 -->" in out
 
 
-def test_pdf_break_separators_removed():
+def test_ambiguous_pdf_break_preserved_as_horizontal_rule():
     src = "Alpha paragraph.\n\n-----\n\nBeta paragraph.\n"
     out = mdclean.clean(src)
-    assert "-----" not in out
+    assert "-----" in out
     assert "Alpha paragraph." in out and "Beta paragraph." in out
 
 
@@ -51,10 +51,10 @@ def _book(pages, header="Journal of Testing", footer="https://example.org"):
     return "\n\n".join(chunks)
 
 
-def test_running_header_and_footer_stripped():
+def test_repeated_boundary_lines_preserved():
     out = mdclean.clean(_book(6))
-    assert "Journal of Testing" not in out
-    assert "https://example.org" not in out
+    assert out.count("Journal of Testing") == 6
+    assert out.count("https://example.org") == 6
     assert "Body paragraph 6" in out
 
 
@@ -64,10 +64,10 @@ def test_running_header_kept_when_below_page_threshold():
     assert "Journal of Testing" in out
 
 
-def test_page_numbers_stripped():
+def test_page_numbers_preserved_when_ambiguous():
     out = mdclean.clean(_book(6))
     for n in range(1, 7):
-        assert "\n%d\n" % n not in out
+        assert "\n%d\n" % n in out
 
 
 def test_inline_numbers_are_content_not_page_numbers():
@@ -94,8 +94,8 @@ def test_numbered_section_headings_survive():
     assert "2 Method" in out
     assert "3 Results" in out
     assert "4 Discussion" in out
-    # The actual running header is still removed.
-    assert "Journal of Testing" not in out
+    # Repetition alone does not establish that the text is disposable.
+    assert out.count("Journal of Testing") == 4
 
 
 # ---------------------------------------------------------------------------
@@ -109,11 +109,11 @@ def test_hard_wrapped_paragraph_joined():
     assert "This sentence continues on the next line and ends here." in out
 
 
-def test_hyphenated_line_break_dehyphenated():
+def test_ambiguous_hyphenated_line_break_preserved():
     src = "# Title\n\nSome long hyphen-\nated word appears.\n"
     out = mdclean.clean(src)
-    assert "hyphenated" in out
-    assert "hyphen-\n" not in out
+    assert "hyphen-" in out
+    assert "ated word" in out
 
 
 def test_list_and_heading_lines_not_joined():
@@ -285,13 +285,12 @@ def test_bare_number_survives_single_page_document():
     assert "42" in out
 
 
-def test_folio_still_stripped_from_page_aware_document():
-    """The fix above must not disable de-noise where it belongs."""
+def test_page_aware_document_retains_ambiguous_values():
     pages = "\n\n".join("<!-- page %d -->\n\nJournal of Testing\n\nBody %d.\n\n%d"
                         % (i, i, i) for i in range(1, 7))
     out = mdclean.clean(pages)
-    assert "Journal of Testing" not in out
-    assert "\n3\n" not in out
+    assert out.count("Journal of Testing") == 6
+    assert "\n3\n" in out
 
 
 # ---------------------------------------------------------------------------
@@ -361,13 +360,11 @@ def test_gate_flags_missing_chapters():
     assert any(code == "W005" for _s, code, _m in findings)
 
 
-def test_clean_output_passes_gate():
-    # The book fixture is a real multi-page document: de-noise must leave it
-    # with chapter structure and no hard errors.
+def test_clean_output_reports_ambiguous_repeated_boundaries():
     src = _book(6) + "\n## Conclusion\n\nFinal thoughts.\n"
     cleaned = mdclean.clean(src, title="Test Book")
     errors = [(c, m) for s, c, m in mdclean.analyze(cleaned) if s == "E"]
-    assert errors == [], "clean() output must not trip hard errors: %s" % errors
+    assert errors and all(c == "E005" for c, _ in errors)
 
 def test_emphasis_only_heading_is_dropped():
     """Regression: `## **` survived as a nameless heading with a bare `## `."""

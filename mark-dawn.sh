@@ -38,22 +38,115 @@ LOG_FILE="$LOG_DIR/mark-dawn.log"
 
 mkdir -p "$LOG_DIR" "$CONFIG_DIR"
 
-# shellcheck disable=SC1090  # dynamic config source by design
+# Legacy values support only shell quoting/escapes and the HOME variable; no eval.
+parse_legacy_value() {
+    local raw=$value result='' quote='' char next rest i=0 closed=0
+    if [[ ${raw:0:1} == '"' || ${raw:0:1} == "'" ]]; then
+        quote=${raw:0:1}
+        i=1
+    fi
+    while [[ $i -lt ${#raw} ]]; do
+        char=${raw:i:1}
+        if [[ -n $quote && $char == "$quote" ]]; then
+            closed=1
+            i=$((i + 1))
+            break
+        fi
+        if [[ $quote != "'" && $char == \\ ]]; then
+            next=${raw:i+1:1}
+            if [[ -z $next ]]; then
+                printf 'Invalid legacy config value for %s; migrate to a literal value.\n' "$key" >&2
+                return 1
+            fi
+            if [[ -z $quote || $next == '"' || $next == '$' || $next == '`' || $next == \\ ]]; then
+                result+=$next
+                i=$((i + 2))
+                continue
+            fi
+        fi
+        if [[ $quote != "'" && $char == '$' ]]; then
+            rest=${raw:i}
+            if [[ $rest == "\${HOME}"* ]]; then
+                result+=$HOME
+                i=$((i + 7))
+                continue
+            elif [[ $rest == "\$HOME"* && ! ${rest:5:1} =~ [a-zA-Z0-9_] ]]; then
+                result+=$HOME
+                i=$((i + 5))
+                continue
+            fi
+        fi
+        result+=$char
+        i=$((i + 1))
+    done
+    if [[ -n $quote && ( $closed == 0 || $i -ne ${#raw} ) ]]; then
+        printf 'Invalid legacy config value for %s; migrate to a literal value.\n' "$key" >&2
+        return 1
+    fi
+    value=$result
+}
+
+# Config is data, never shell code. V2 values use percent encoding.
+read_config() {
+    local line key value version=1
+    [[ -f "$CONFIG_FILE" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        if [[ "$line" == '# mark-dawn config v2' ]]; then version=2; continue; fi
+        case "$line" in
+            image=*|data_dir=*|langs=*) ;;
+            *) continue ;;
+        esac
+        key=${line%%=*}
+        value=${line#*=}
+        if [[ $version == 2 ]]; then
+            if [[ ( "$value" == \"*\" || "$value" == \'*\' ) && ${#value} -ge 2 ]]; then
+                value=${value:1:${#value}-2}
+            fi
+            value=${value//%0A/$'\n'}
+            value=${value//%0D/$'\r'}
+            value=${value//%22/\"}
+            value=${value//%24/\$}
+            value=${value//%60/\`}
+            value=${value//%5C/\\}
+            value=${value//%25/%}
+        else
+            parse_legacy_value || return 1
+        fi
+        case "$key" in
+            image) image=$value ;;
+            data_dir) data_dir=$value ;;
+            langs) langs=$value ;;
+        esac
+    done < "$CONFIG_FILE"
+}
+
+write_config_value() {
+    local value=$2
+    value=${value//%/%25}
+    value=${value//\"/%22}
+    value=${value//\$/%24}
+    value=${value//\`/%60}
+    value=${value//\\/%5C}
+    value=${value//$'\n'/%0A}
+    value=${value//$'\r'/%0D}
+    printf '%s="%s"\n' "$1" "$value"
+}
+
 # --- Config helpers ----------------------------------------------------------
 load_config() {
-    [[ -f "$CONFIG_FILE" ]] && source "$CONFIG_FILE"
+    read_config
     IMAGE="${MARK_DAWN_IMAGE:-${image:-$IMAGE}}"
     DATA_DIR="${MARK_DAWN_DATA_DIR:-${data_dir:-$DATA_DIR}}"
     LANGS="${MARK_DAWN_LANGS:-${langs:-eng+rus+fra+deu+chi_sim+jpn}}"
 }
 
 save_config() {
-    cat > "$CONFIG_FILE" <<EOF
-# mark-dawn configuration — generated $(date)
-image="$IMAGE"
-data_dir="$DATA_DIR"
-langs="$LANGS"
-EOF
+    {
+        printf '%s\n' '# mark-dawn config v2'
+        write_config_value image "$IMAGE"
+        write_config_value data_dir "$DATA_DIR"
+        write_config_value langs "$LANGS"
+    } > "$CONFIG_FILE"
     chmod 600 "$CONFIG_FILE"
 }
 
@@ -76,12 +169,28 @@ detect_runtime() {
 
 # --- Container helpers -------------------------------------------------------
 RUNTIME=$(detect_runtime)
-volumes() { echo "-v $DATA_DIR/Inbox:/data/Inbox:Z -v $DATA_DIR/Research:/data/Research:Z -v $DATA_DIR/Inbox_Failed:/data/Inbox_Failed:Z"; }
+volume_args() {
+    VOLUMES=(-v "$DATA_DIR/Inbox:/data/Inbox:Z" -v "$DATA_DIR/Research:/data/Research:Z" -v "$DATA_DIR/Inbox_Failed:/data/Inbox_Failed:Z")
+}
 
 # The pipeline reads these inside the container; without them watcher/convert
 # fall back to $HOME/Documents (root) which is not volume-mounted.
 container_env() {
-    echo "-e MARK_DAWN_INBOX_DIR=/data/Inbox -e MARK_DAWN_OUT_DIR=/data/Research -e MARK_DAWN_FAILED_DIR=/data/Inbox_Failed"
+    CONTAINER_ENV=(-e MARK_DAWN_INBOX_DIR=/data/Inbox -e MARK_DAWN_OUT_DIR=/data/Research -e MARK_DAWN_FAILED_DIR=/data/Inbox_Failed -e "MARK_DAWN_MAX_PAGES=${MARK_DAWN_MAX_PAGES:-50}")
+}
+
+# Forward README-documented optional toggles into the container when set on
+# the host. Path-based settings (plugin dirs) need mounts and are skipped.
+forward_optional_env() {
+    local var
+    for var in MARK_DAWN_MAX_DIM MARK_DAWN_DESKEW MARK_DAWN_RTL MARK_DAWN_XY_CUT \
+               MARK_DAWN_SCRIPT_FIX MARK_DAWN_MAX_INPUT_MB MARK_DAWN_WORKERS \
+               MARK_DAWN_STATUS_PORT MARK_DAWN_KEEP_RAW MARK_DAWN_LLM_URL \
+               MARK_DAWN_LLM_CLEANUP MARK_DAWN_PLUGINS; do
+        if [[ -n "${!var:-}" ]]; then
+            CONTAINER_ENV+=(-e "$var=${!var}")
+        fi
+    done
 }
 
 pull_image() {
@@ -123,10 +232,12 @@ cmd_start() {
     local target="${1:-watcher}"
 
     log "Starting mark-dawn ($target)..."
-    # shellcheck disable=SC2046  # volumes()/container_env() emit multi-arg flags
+    volume_args
+    container_env
+    forward_optional_env
     $RUNTIME run -d --name mark-dawn --restart unless-stopped \
-        $(volumes) \
-        $(container_env) \
+        "${VOLUMES[@]}" \
+        "${CONTAINER_ENV[@]}" \
         -e "MARK_DAWN_LANGS=$LANGS" \
         "$IMAGE" "$target"
     log "✅ Watcher started"
@@ -162,10 +273,12 @@ cmd_convert() {
     log "Converting: $(basename "$file_path")"
     ensure_dirs 2>/dev/null || true
     pull_image 2>/dev/null || true
-    # shellcheck disable=SC2046  # volumes()/container_env() emit multi-arg flags
+    volume_args
+    container_env
+    forward_optional_env
     $RUNTIME run --rm \
-        $(volumes) \
-        $(container_env) \
+        "${VOLUMES[@]}" \
+        "${CONTAINER_ENV[@]}" \
         -v "$(dirname "$file_path"):/input:Z" \
         -e "MARK_DAWN_LANGS=$LANGS" \
         "$IMAGE" convert "/input/$(basename "$file_path")" "${extra[@]}"
@@ -207,8 +320,27 @@ cmd_update() {
     log "✅ Updated to latest image"
 }
 
+# systemd performs its own quoting, percent specifier and dollar expansion.
+systemd_quote() {
+    local value=$1
+    [[ "$value" != *$'\n'* && "$value" != *$'\r'* ]] || { err "Newlines are not supported in systemd service values"; return 1; }
+    value=${value//\\/\\\\}
+    value=${value//\"/\\\"}
+    value=${value//%/%%}
+    if [[ ${2:-exec} == exec ]]; then value=${value//\$/\$\$}; fi
+    printf '"%s"' "$value"
+}
+
 cmd_install_systemd() {
     ensure_dirs
+    local systemd_image systemd_langs systemd_max systemd_inbox systemd_research systemd_failed systemd_runtime
+    systemd_image=$(systemd_quote "$IMAGE")
+    systemd_langs=$(systemd_quote "MARK_DAWN_LANGS=$LANGS" environment)
+    systemd_max=$(systemd_quote "MARK_DAWN_MAX_PAGES=${MARK_DAWN_MAX_PAGES:-50}" environment)
+    systemd_inbox=$(systemd_quote "$DATA_DIR/Inbox:/data/Inbox:Z")
+    systemd_research=$(systemd_quote "$DATA_DIR/Research:/data/Research:Z")
+    systemd_failed=$(systemd_quote "$DATA_DIR/Inbox_Failed:/data/Inbox_Failed:Z")
+    systemd_runtime=$(systemd_quote "$(command -v "$RUNTIME")")
     local unit="$HOME/.config/systemd/user/mark-dawn.service"
     mkdir -p "$(dirname "$unit")"
     # Foreground `podman run --rm` so systemd tracks the watcher process
@@ -224,13 +356,14 @@ After=local-fs.target
 Type=simple
 Restart=always
 RestartSec=10
-Environment=MARK_DAWN_LANGS=$LANGS
+Environment=$systemd_langs
 Environment=MARK_DAWN_INBOX_DIR=/data/Inbox
 Environment=MARK_DAWN_OUT_DIR=/data/Research
 Environment=MARK_DAWN_FAILED_DIR=/data/Inbox_Failed
-ExecStart=$(command -v $RUNTIME) run --rm --name mark-dawn \
-    $(volumes) $IMAGE watcher
-ExecStop=$(command -v $RUNTIME) stop -t 10 mark-dawn
+Environment=$systemd_max
+ExecStart=$systemd_runtime run --rm --name mark-dawn \
+    -v $systemd_inbox -v $systemd_research -v $systemd_failed -e MARK_DAWN_LANGS -e MARK_DAWN_INBOX_DIR -e MARK_DAWN_OUT_DIR -e MARK_DAWN_FAILED_DIR -e MARK_DAWN_MAX_PAGES $systemd_image watcher
+ExecStop=$systemd_runtime stop -t 10 mark-dawn
 
 [Install]
 WantedBy=default.target

@@ -27,6 +27,7 @@ DEFAULT_LANGS="eng+rus"
 VERSION="2.3.0"
 
 # --- Parse arguments ---------------------------------------------------------
+ORIGINAL_ARGS=("$@")
 ARG_LANGS=""
 ARG_DATA_DIR=""
 ARG_UNINSTALL=false
@@ -116,7 +117,7 @@ prompt_langs() {
 }
 
 # --- Uninstall ---------------------------------------------------------------
-if $ARG_UNINSTALL; then
+if $ARG_UNINSTALL && [[ "$(uname -s)" != Darwin* ]]; then
     printf "\n${C_YELLOW}=== mark-dawn uninstall ===${C_RESET}\n\n"
     if [[ -f "$INSTALL_PATH" ]]; then
         rm -f "$INSTALL_PATH"
@@ -168,7 +169,7 @@ if [ "$PLATFORM" = "macos" ]; then
     chmod +x "$INSTALLER_TMP"
     ok "macOS installer downloaded"
     step "3/5" "Running macOS installer..."
-    exec "$INSTALLER_TMP" "$@"
+    exec "$INSTALLER_TMP" "${ORIGINAL_ARGS[@]}"
 fi
 
 # Linux continues below -------------------------------------------------------

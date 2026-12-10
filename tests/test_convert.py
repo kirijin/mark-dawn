@@ -8,9 +8,18 @@ from unittest import mock
 
 import pytest
 
-# Disable real paths during tests
-os.environ.setdefault("MARK_DAWN_OUT_DIR", "/tmp/md-test-out")
-os.environ.setdefault("MARK_DAWN_FAILED_DIR", "/tmp/md-test-failed")
+# Isolate test paths regardless of container image defaults.
+from tempfile import TemporaryDirectory
+_sandbox = TemporaryDirectory(prefix='mark-dawn-unit-')
+_test_root = Path(_sandbox.name)
+_test_out = _test_root / 'out'
+_test_failed = _test_root / 'failed'
+_test_out.mkdir()
+_test_failed.mkdir()
+_old_out = os.environ.get('MARK_DAWN_OUT_DIR')
+_old_failed = os.environ.get('MARK_DAWN_FAILED_DIR')
+os.environ['MARK_DAWN_OUT_DIR'] = str(_test_out)
+os.environ['MARK_DAWN_FAILED_DIR'] = str(_test_failed)
 
 # Save real modules before overwriting, so we can restore them for other test files.
 _real_fitz = sys.modules.get("fitz")
@@ -27,8 +36,18 @@ sys.modules["PIL"]          = _fake_pil
 sys.modules["docx_styler"]  = mock.MagicMock()
 try:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-    import convert_pdf
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'convert_pdf_unit', Path(__file__).resolve().parent.parent / 'convert_pdf.py')
+    assert spec is not None and spec.loader is not None
+    convert_pdf = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(convert_pdf)
 finally:
+    for key, value in (('MARK_DAWN_OUT_DIR', _old_out), ('MARK_DAWN_FAILED_DIR', _old_failed)):
+        if value is None:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = value
     if _real_docx_styler is not None:
         sys.modules["docx_styler"] = _real_docx_styler
     else:
@@ -165,7 +184,7 @@ class TestHandlePdf:
     def test_digital_path(self, fitz_mocks):
         """avg > 100 → pymupdf4llm.to_markdown directly."""
         fitz_mocks["src_doc"].pages = [_MockPage(text="hello " * 100)]
-        out = Path("/tmp/md-test-out/digital_readme.md")
+        out = Path(_test_out / "digital_readme.md")
 
         with mock.patch.object(convert_pdf.pymupdf4llm, "to_markdown",
                                 return_value="# Digital") as to_md:
@@ -185,7 +204,7 @@ class TestHandlePdf:
         out_doc = _MockDocument([mock.MagicMock(), mock.MagicMock()])
         fitz_mocks["open_"].side_effect = lambda path=None: out_doc if path is None else fitz_mocks["src_doc"]
 
-        out = Path("/tmp/md-test-out/scanned_out.md")
+        out = Path(_test_out / "scanned_out.md")
 
         with mock.patch.object(convert_pdf, "_ocr_with_rapidocr") as ocr:
             convert_pdf._handle_pdf(Path("/tmp/dummy.pdf"), out)
@@ -196,7 +215,7 @@ class TestHandlePdf:
         """An empty (zero-page) PDF is rejected with exit code 1 instead of
         being fed to RapidOCR."""
         fitz_mocks["src_doc"].pages = []  # n = 0
-        out = Path("/tmp/md-test-out/empty.md")
+        out = Path(_test_out / "empty.md")
         with pytest.raises(SystemExit) as exc:
             convert_pdf._handle_pdf(Path("/tmp/dummy.pdf"), out)
         assert exc.value.code == 1
@@ -210,9 +229,10 @@ class TestHandleDjVu:
 
     def test_native_text(self):
         """djvutxt produces text → written as md."""
-        out = Path("/tmp/md-test-out/djvu_native.md")
+        out = Path(_test_out / "djvu_native.md")
         with (
             mock.patch.object(convert_pdf.shutil, "which", return_value="/usr/bin/djvutxt"),
+            mock.patch.object(convert_pdf, "_djvu_page_count", return_value=1),
             mock.patch.object(convert_pdf.subprocess, "run") as run,
         ):
             run.return_value = mock.MagicMock(returncode=0, stdout="Native text\n")
@@ -223,7 +243,7 @@ class TestHandleDjVu:
 
     def test_ddjvu_render(self):
         """djvutxt available but empty → falls through to ddjvu."""
-        out = Path("/tmp/md-test-out/djvu_render.md")
+        out = Path(_test_out / "djvu_render.md")
         with (
             mock.patch.object(convert_pdf.shutil, "which",
                               side_effect=lambda x: f"/usr/bin/{x}"),
@@ -234,8 +254,8 @@ class TestHandleDjVu:
             mock.patch.object(convert_pdf.Path, "unlink", return_value=None),
         ):
             sp.run.side_effect = [
-                mock.MagicMock(returncode=0, stdout=""),       # djvutxt (empty)
                 mock.MagicMock(returncode=0, stdout="1"),       # djvused pagecount
+                mock.MagicMock(returncode=0, stdout=""),       # djvutxt (empty)
                 mock.MagicMock(returncode=0, stdout=""),         # ddjvu
             ]
             pil_img = mock.MagicMock()
@@ -250,14 +270,13 @@ class TestHandleDjVu:
         assert ocr.called
 
     def test_no_tools_exits(self):
-        """Neither djvutxt nor ddjvu → sys.exit(1)."""
-        out = Path("/tmp/md-test-out/djvu_notools.md")
+        """A missing page counter fails before attempting extraction."""
+        out = Path(_test_out / "djvu_notools.md")
         with (
             mock.patch.object(convert_pdf.shutil, "which", return_value=None),
-            pytest.raises(SystemExit) as exc,
+            pytest.raises(ValueError, match="page count"),
         ):
             convert_pdf._handle_djvu(Path("/tmp/doc.djvu"), out)
-        assert exc.value.code == 1
 
 
 # ---------------------------------------------------------------------------
@@ -267,7 +286,7 @@ class TestHandleDjVu:
 class TestHandleImage:
 
     def test_creates_pdf_and_ocrs(self):
-        out = Path("/tmp/md-test-out/img_out.md")
+        out = Path(_test_out / "img_out.md")
         with (
             mock.patch.object(convert_pdf, "PImage") as pil,
             mock.patch.object(convert_pdf, "_ocr_with_rapidocr") as ocr,
@@ -285,7 +304,7 @@ class TestHandleImage:
 class TestHandleDoc:
 
     def test_success(self):
-        out = Path("/tmp/md-test-out/doc_out.md")
+        out = Path(_test_out / "doc_out.md")
         with mock.patch.object(convert_pdf.subprocess, "run") as run:
             run.return_value = mock.MagicMock(returncode=0, stdout="# Converted\n")
             convert_pdf._handle_doc(Path("/tmp/report.docx"), out)
@@ -294,7 +313,7 @@ class TestHandleDoc:
         out.unlink(missing_ok=True)
 
     def test_failure_exits(self):
-        out = Path("/tmp/md-test-out/doc_fail.md")
+        out = Path(_test_out / "doc_fail.md")
         with (
             mock.patch.object(convert_pdf.subprocess, "run") as run,
             pytest.raises(SystemExit) as exc,
@@ -391,6 +410,7 @@ class TestMain:
     @mock.patch.object(convert_pdf, "_handle_pdf")
     @mock.patch.object(convert_pdf, "_md_to_docx")
     def test_docx_flag(self, md2d, h):
+        h.side_effect = lambda _source, out: out.write_text('text', encoding='utf-8')
         with (
             mock.patch.object(sys, "argv",
                                [f"convert_pdf.py",

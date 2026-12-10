@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
 # SPDX-License-Identifier: MIT
-"""Tests for watcher.py — debounce queue, 2docx routing, retry, failed moves."""
+"""Tests for watcher.py — debounce queue, routing, retries and retention."""
 import os, sys, time, json, shutil
 from pathlib import Path
 from unittest import mock
@@ -102,13 +102,13 @@ class TestConvert:
         p2 = watcher.INBOX / "2docx" / p.name
         p.rename(p2)
         with mock.patch.object(watcher.subprocess, "run") as run:
-            run.return_value = mock.MagicMock(returncode=0, stdout="OK: doc.md\n", stderr="")
+            run.return_value = mock.MagicMock(returncode=0, stdout=json.dumps({"output": "doc.md"}), stderr="")
             (watcher.RESEARCH / "doc.md").write_text("# ok")
             out = watcher._convert(p2)
         args = run.call_args.args[0]
         assert args[-1] == "--docx"
         assert out == watcher.RESEARCH / "doc.md"
-        assert not p2.exists()  # source removed on success
+        assert p2.exists()  # originals are retained
 
     def test_busy_exit2_is_retryable(self):
         p = self._mk("busy.pdf")
@@ -191,13 +191,13 @@ class TestProcessPending:
 
 
 class TestMoveFailed:
-    def test_collision_safe_name(self):
+    def test_original_remains_in_inbox(self):
         p = watcher.INBOX / "dup.pdf"
         p.touch()
         (watcher.FAILED / "dup.pdf").write_bytes(b"existing")
         watcher._move_failed(p)
-        assert not p.exists()
-        assert (watcher.FAILED / "dup (1).pdf").exists()
+        assert p.exists()
+        assert (watcher.FAILED / "dup.pdf").read_bytes() == b"existing"
 
 
 class TestBacklog:

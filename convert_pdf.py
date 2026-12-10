@@ -10,7 +10,7 @@ same env schema everywhere:
   MARK_DAWN_OUT_DIR      output folder          (default ~/Documents/Research)
   MARK_DAWN_FAILED_DIR   failed-input folder    (default ~/Documents/Inbox_Failed)
   MARK_DAWN_LANGS        OCR language pack      (default eng+rus+fra+deu+chi_sim+jpn)
-  MARK_DAWN_MAX_PAGES    scanned-render page cap (default 50)
+  MARK_DAWN_MAX_PAGES    PDF/DjVu page limit    (default 50)
   MARK_DAWN_MAX_DIM      max rendered dimension px (default 2400)
   MARK_DAWN_DESKEW       deskew tilted pages before OCR (default 1)
   MARK_DAWN_RTL          flip RTL text to logical order (default 1)
@@ -20,7 +20,8 @@ same env schema everywhere:
 Usage: convert_pdf.py FILE [--docx]
 Exit codes: 0 ok, 1 failure, 2 busy (another conversion holds the lock).
 """
-import os, sys, shutil, subprocess, tempfile, time, hashlib, importlib, importlib.util
+import errno, os, sys, shutil, subprocess, tempfile, time, hashlib, importlib, importlib.util, json
+from contextlib import redirect_stdout
 from pathlib import Path
 
 # Embedded Python (Windows portable) controls sys.path via python312._pth,
@@ -36,8 +37,14 @@ except ImportError:
     RapidOCR = None
     OCRVersion = None
     HAS_RAPIDOCR = False
-import fitz
-import pymupdf4llm
+# Some versions print an import warning to stdout; keep JSON output clean.
+if "--json-result" in sys.argv:
+    with redirect_stdout(sys.stderr):
+        import fitz
+        import pymupdf4llm
+else:
+    import fitz
+    import pymupdf4llm
 from PIL import Image as PImage
 import docx_styler
 
@@ -69,7 +76,7 @@ RTL_FIX    = os.environ.get("MARK_DAWN_RTL", "1") == "1"
 XY_CUT     = os.environ.get("MARK_DAWN_XY_CUT", "1") == "1"
 SCRIPT_FIX = os.environ.get("MARK_DAWN_SCRIPT_FIX", "1") == "1"
 MAX_DIM    = int(os.environ.get("MARK_DAWN_MAX_DIM",   "2400"))
-LOCK_STALE_AFTER = 30 * 60  # seconds; steal locks older than this
+
 
 IMAGE_EXTS = {".tiff", ".tif", ".jpeg", ".jpg", ".png", ".bmp", ".webp"}
 DOC_EXTS   = {".docx", ".xlsx", ".pptx", ".html", ".csv", ".rtf"}
@@ -174,18 +181,21 @@ def _build_env():
 def _unique_path(directory: Path, name: str) -> Path:
     """Collision-safe name: report.md, report (1).md, report (2).md, ..."""
     candidate = directory / name
-    if not candidate.exists():
+    if not os.path.lexists(candidate):
         return candidate
     stem, ext = os.path.splitext(name)
     for i in range(1, 10000):
         candidate = directory / f"{stem} ({i}){ext}"
-        if not candidate.exists():
+        if not os.path.lexists(candidate):
             return candidate
     raise RuntimeError(f"Could not allocate a unique name for {name} in {directory}")
 
 
 def _pid_alive(pid):
     """Best-effort liveness check; falls back to alive on uncertain platforms."""
+    if os.name == "nt":
+        # Windows os.kill(pid, 0) may terminate the target process.
+        return True
     try:
         os.kill(pid, 0)
         return True
@@ -205,37 +215,53 @@ def _lock_path(file_path):
 
 
 def _acquire_lock(file_path):
-    """Atomic O_EXCL lock; steal only when the owning PID is dead.
+    """Serialize lock creation and dead-owner recovery; uncertain owners are busy.
 
     Returns the lock path, or None if another (live) conversion holds it.
     """
     lock = _lock_path(file_path)
-    for _ in range(2):
+    guard = lock.with_name(lock.name + ".guard")
+    guard_fd = os.open(guard, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(guard_fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(guard_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(guard_fd)
+        return None
+    try:
         try:
-            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            os.write(fd, str(os.getpid()).encode())
-            os.close(fd)
-            return lock
-        except FileExistsError:
-            try:
-                owner_raw = lock.read_text().strip()
-                owner = int(owner_raw) if owner_raw.isdigit() else None
-            except FileNotFoundError:
-                continue
-            except OSError:
-                owner = None
-            if owner is not None and _pid_alive(owner):
-                try:
-                    age = time.time() - lock.stat().st_mtime
-                except FileNotFoundError:
-                    continue
-                if age <= LOCK_STALE_AFTER:
-                    return None
-            lock.unlink(missing_ok=True)
-            continue
+            owner_raw = lock.read_text().strip()
         except FileNotFoundError:
-            continue
-    return None
+            owner_raw = None
+        except (OSError, UnicodeError):
+            return None
+        if owner_raw is not None:
+            if not owner_raw.isascii() or not owner_raw.isdigit():
+                return None
+            owner = int(owner_raw)
+            if owner <= 0 or _pid_alive(owner):
+                return None
+            lock.unlink(missing_ok=True)
+        try:
+            fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            return None
+        try:
+            data = str(os.getpid()).encode()
+            if os.write(fd, data) != len(data):
+                raise OSError("short lock write")
+        except BaseException:
+            lock.unlink(missing_ok=True)
+            raise
+        finally:
+            os.close(fd)
+        return lock
+    finally:
+        os.close(guard_fd)
 
 
 def _release_lock(lock):
@@ -301,6 +327,8 @@ def _atomic_write(path: Path, text: str, *, ocr: bool = False,
     carrying provenance. Callers that already produced clean markdown can pass
     run_clean=False to keep only the legacy NFKC + blank-collapse pass.
     """
+    if not text.strip():
+        raise ValueError("Conversion produced no text")
     raw = text
     if run_clean and text.strip():
         import mdclean
@@ -319,14 +347,12 @@ def _atomic_write(path: Path, text: str, *, ocr: bool = False,
             print(f"mdclean failed, falling back to basic cleanup: {e}",
                   file=sys.stderr)
             text = _clean_markdown(text)
-    elif run_clean:
-        # Empty OCR result stays empty: synthesizing a heading from the
-        # filename would invent structure the document does not have.
-        text = ""
     else:
         text = _clean_markdown(text)
     if os.environ.get("MARK_DAWN_LLM_CLEANUP") == "1":
         text = _llm_cleanup(text)
+    if not text.strip():
+        raise ValueError("Conversion produced no text after cleanup")
     if os.environ.get("MARK_DAWN_KEEP_RAW") == "1":
         try:
             path.with_name(path.name + ".raw").write_text(raw, encoding="utf-8")
@@ -341,6 +367,9 @@ def _pdf_text_ratio(path):
     """Return (avg chars/page, page count). <100 → scanned."""
     d = fitz.open(str(path))
     n = len(d)
+    if n > MAX_PAGES:
+        d.close()
+        raise ValueError(f"PDF has {n} pages; limit is {MAX_PAGES} (MARK_DAWN_MAX_PAGES)")
     t = sum(len(p.get_text()) for p in d)
     d.close()
     return t / n if n else 0, n
@@ -686,13 +715,13 @@ def _rapidocr_text(images):
             if text and text.strip():
                 parts.append("## Page %d\n\n%s" % (i + 1, text.strip()))
         except Exception as e:
-            print("RapidOCR failed on page %d: %s" % (i + 1, e), file=sys.stderr)
+            raise RuntimeError("RapidOCR failed on page %d: %s" % (i + 1, e)) from e
     return "\n\n".join(parts)
 
 
 def _ocr_with_rapidocr(images, out_md, source: "str | None" = None):
     text = _rapidocr_text(images)
-    _atomic_write(out_md, text if text.strip() else "", ocr=True,
+    _atomic_write(out_md, text, ocr=True,
                   source=source, page_count=len(images))
     print("OCR complete (RapidOCR). Converting to Markdown...")
 
@@ -710,7 +739,7 @@ def _md_to_docx(md_path):
                        capture_output=True, timeout=120, check=True)
         print(f"  Also wrote {docx.name} (pandoc fallback)")
     else:
-        print("  --docx skipped: needs python-docx or pandoc", file=sys.stderr)
+        raise RuntimeError("--docx needs python-docx or pandoc")
 
 
 def _pdf_markdown(path, pages=None):
@@ -747,27 +776,20 @@ def _handle_pdf(file_path, out_md):
     if n == 0:
         print("PDF has no pages; nothing to convert.", file=sys.stderr)
         sys.exit(1)
+    if n > MAX_PAGES:
+        raise ValueError(f"PDF has {n} pages; limit is {MAX_PAGES} (MARK_DAWN_MAX_PAGES)")
     if avg > 100:
-        pages = None
-        if n > MAX_PAGES:
-            pages = list(range(MAX_PAGES))
-            print(f"WARNING: digital PDF has {n} pages; processing first "
-                  f"{MAX_PAGES}. Set MARK_DAWN_MAX_PAGES to raise the cap.",
-                  file=sys.stderr)
-        md = _pdf_markdown(file_path, pages=pages)
+        md = _pdf_markdown(file_path, pages=None)
         _atomic_write(out_md, md, source=file_path.name, page_count=n)
         print(f"Digital PDF ({int(avg)} chars/page). Converting via pymupdf4llm...")
         return
 
-    if n > MAX_PAGES:
-        print(f"WARNING: scanned PDF has {n} pages; processing first {MAX_PAGES}. "
-              f"Set MARK_DAWN_MAX_PAGES to raise the cap.", file=sys.stderr)
     print(f"Scanned PDF ({int(avg)} chars/page). Rendering pages for OCR...")
     doc = fitz.open(str(file_path))
     ppi = 200
     zoom = ppi / 72
     images = []
-    for i in range(min(n, MAX_PAGES)):
+    for i in range(n):
         pix = doc[i].get_pixmap(matrix=fitz.Matrix(zoom, zoom))
         w, h = pix.width, pix.height
         if w > MAX_DIM or h > MAX_DIM:
@@ -796,30 +818,33 @@ def _djvu_page_count(file_path):
 
 
 def _handle_djvu(file_path, out_md):
+    np = _djvu_page_count(file_path)
+    if np <= 0:
+        raise ValueError("Could not determine DjVu page count")
+    if np > MAX_PAGES:
+        raise ValueError(f"DjVu has {np} pages; limit is {MAX_PAGES} (MARK_DAWN_MAX_PAGES)")
     print("DjVu input. Trying native text extraction...")
     if shutil.which("djvutxt"):
         r = subprocess.run(["djvutxt", str(file_path)], capture_output=True,
                            text=True, timeout=120, env=_build_env())
         if r.returncode == 0 and r.stdout.strip():
             _atomic_write(out_md, r.stdout, source=file_path.name,
-                          page_count=_djvu_page_count(file_path))
+                          page_count=np)
             print(f"OK: {out_md.name} (native DjVu text)")
             return
     if shutil.which("ddjvu"):
         print("  No native text, rendering pages via ddjvu...")
         with tempfile.TemporaryDirectory() as td:
             pdf_path = Path(td) / "out.pdf"
-            np = _djvu_page_count(file_path)
-            if np == 0:
-                print("  Could not determine page count", file=sys.stderr)
-                sys.exit(1)
             images = []
-            for i in range(min(np, MAX_PAGES)):
+            for i in range(np):
                 ppm = Path(td) / f"p{i:04d}.ppm"
                 subprocess.run(["ddjvu", "-format=ppm", "-page", str(i + 1),
                                 str(file_path), str(ppm)],
                                capture_output=True, timeout=120, check=True,
                                env=_build_env())
+                if not ppm.exists():
+                    raise RuntimeError(f"DjVu render produced no image for page {i + 1}")
                 if ppm.exists():
                     img = PImage.open(str(ppm))
                     w, h = img.size
@@ -876,7 +901,8 @@ def _check_input(file_path, ext):
     if size > max_mb * 1024 * 1024:
         return False, "input too large: %d bytes > %d MB (MARK_DAWN_MAX_INPUT_MB)" % (size, max_mb)
     try:
-        head = file_path.read_bytes()[:8]
+        with file_path.open("rb") as source:
+            head = source.read(8)
     except OSError as e:
         return False, "cannot read input: %s" % e
     if ext == ".pdf" and not head.startswith(b"%PDF"):
@@ -886,7 +912,68 @@ def _check_input(file_path, ext):
     return True, ""
 
 
+def _fingerprint(path, max_bytes=None):
+    def identity(st):
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        before = identity(os.fstat(source.fileno()))
+        if max_bytes is not None and before[2] > max_bytes:
+            raise ValueError("input too large")
+        total = 0
+        while chunk := source.read(1024 * 1024):
+            total += len(chunk)
+            if max_bytes is not None and total > max_bytes:
+                raise ValueError("input too large")
+            digest.update(chunk)
+        after = identity(os.fstat(source.fileno()))
+    if before != after or after != identity(path.stat()):
+        raise RuntimeError("source changed while hashing")
+    return after, digest.hexdigest()
+
+
+def _snapshot_input(file_path, snapshot, limit):
+    """Copy and hash the same descriptor, enforcing the cap as the file grows.
+
+    The descriptor is opened with O_NOFOLLOW where the platform provides it:
+    a symlink swapped into the inbox between validation and open is refused
+    instead of being widened to its target.
+    """
+    digest = hashlib.sha256()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(file_path, flags)
+    except OSError as e:
+        if getattr(errno, "ELOOP", None) is not None and e.errno == errno.ELOOP:
+            raise ValueError("refusing symlinked input") from e
+        raise
+    with os.fdopen(fd, "rb") as source, snapshot.open("xb") as target:
+        before = os.fstat(source.fileno())
+        if before.st_size > limit:
+            raise ValueError("input too large")
+        total = 0
+        while chunk := source.read(min(1024 * 1024, max(1, limit - total + 1))):
+            total += len(chunk)
+            if total > limit:
+                raise ValueError("input too large")
+            digest.update(chunk)
+            target.write(chunk)
+        after = os.fstat(source.fileno())
+    identity = lambda st: (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    if identity(before) != identity(after) or identity(after) != identity(file_path.stat()):
+        raise RuntimeError("source changed during snapshot")
+    return identity(after), digest.hexdigest()
+
+
 def main():
+    if "--json-result" in sys.argv[1:]:
+        output = sys.stdout
+        with redirect_stdout(sys.stderr):
+            return _main(json_output=output)
+    return _main()
+
+
+def _main(json_output=None):
     if len(sys.argv) < 2:
         print("Usage: convert_pdf.py FILE [--docx]", file=sys.stderr)
         sys.exit(1)
@@ -898,7 +985,7 @@ def main():
     i = 0
     while i < len(args):
         a = args[i]
-        if a == "--docx":
+        if a in ("--docx", "--json-result"):
             i += 1
             continue
         if a == "--langs":
@@ -928,12 +1015,6 @@ def main():
         print(f"File not found: {file_path}", file=sys.stderr)
         sys.exit(1)
 
-    ok, msg = _check_input(file_path, file_path.suffix.lower())
-    if not ok:
-        print(msg, file=sys.stderr)
-        sys.exit(1)
-
-    out_md = _unique_path(OUT_DIR, f"{file_path.stem}.md")
     ext = file_path.suffix.lower()
 
     lock = _acquire_lock(file_path)
@@ -941,19 +1022,62 @@ def main():
         print(f"BUSY: another conversion for '{file_path.stem}' is running", file=sys.stderr)
         sys.exit(2)
 
-    _load_plugins()
-
-    handler = HANDLERS.get(ext)
-    if handler is None:
-        print(f"Unsupported format: {ext}", file=sys.stderr)
-        sys.exit(1)
     try:
-        handler.convert(file_path, out_md)
+        limit = int(os.environ.get("MARK_DAWN_MAX_INPUT_MB", "200")) * 1024 * 1024
+        with tempfile.TemporaryDirectory(prefix=".mark-dawn-", dir=OUT_DIR) as staging:
+            staged = Path(staging) / f"{file_path.stem}.md"
+            snapshot_dir = Path(staging) / "input"
+            snapshot_dir.mkdir()
+            snapshot = snapshot_dir / file_path.name
+            before = _snapshot_input(file_path, snapshot, limit)
+            ok, msg = _check_input(snapshot, ext)
+            if not ok:
+                raise ValueError(msg)
+            _load_plugins()
+            handler = HANDLERS.get(ext)
+            if handler is None:
+                print(f"Unsupported format: {ext}", file=sys.stderr)
+                sys.exit(1)
+            handler.convert(snapshot, staged)
+            if not staged.is_file() or not staged.read_text(encoding="utf-8").strip():
+                raise ValueError("Conversion produced no text")
 
-        if want_docx:
-            _md_to_docx(out_md)
+            if want_docx:
+                _md_to_docx(staged)
+                if not staged.with_suffix(".docx").is_file():
+                    raise ValueError("DOCX conversion produced no output")
 
-        print(f"OK: {out_md.name}")
+            # Hard-link publication is atomic and refuses to replace existing files.
+            for index in range(10000):
+                suffix = f" ({index})" if index else ""
+                out_md = OUT_DIR / f"{file_path.stem}{suffix}.md"
+                if os.path.lexists(out_md) or (want_docx and os.path.lexists(out_md.with_suffix(".docx"))):
+                    continue
+                if _fingerprint(file_path, limit) != before:
+                    raise RuntimeError("source changed during conversion")
+                try:
+                    os.link(staged, out_md)
+                    if want_docx:
+                        # A racing DOCX writer makes this conversion fail, never overwrite.
+                        os.link(staged.with_suffix(".docx"), out_md.with_suffix(".docx"))
+                    break
+                except FileExistsError:
+                    if os.path.lexists(out_md) and os.path.samefile(staged, out_md):
+                        raise RuntimeError(f"DOCX publication collided; Markdown retained at {out_md}")
+                    continue
+            else:
+                raise RuntimeError("Could not allocate output name")
+            raw = staged.with_name(staged.name + ".raw")
+            if raw.is_file():
+                try:
+                    os.link(raw, out_md.with_name(out_md.name + ".raw"))
+                except OSError as e:
+                    print(f"Could not publish raw sidecar for {out_md.name}: {e}", file=sys.stderr)
+
+        if json_output is not None:
+            print(json.dumps({"output": out_md.name}, ensure_ascii=True), file=json_output)
+        else:
+            print(f"OK: {out_md.name}")
         sys.exit(0)
     except subprocess.TimeoutExpired:
         print("Timeout: operation took too long", file=sys.stderr)

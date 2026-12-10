@@ -137,27 +137,48 @@ def _build_from_md(doc, md_text):
     """Parse markdown lines and populate the Document."""
     lines = md_text.split('\n')
     i = 0
+    # Only a closed, leading metadata mapping is treated as frontmatter;
+    # an opening horizontal rule or an unfinished block remains content.
+    if lines and lines[0].rstrip('\r') == '---':
+        for end in range(1, len(lines)):
+            line = lines[end].rstrip('\r')
+            if line == '---':
+                if end > 1:
+                    i = end + 1
+                break
+            if not re.match(r'^[A-Za-z_][\w.-]*\s*:(?:\s|$)', line):
+                break
     in_code = False
+    fence_char = None
+    fence_length = 0
     code_lines = []
 
     while i < len(lines):
         line = lines[i]
         stripped = line.strip()
 
-        # ── Code block ──
-        if stripped.startswith('```'):
-            if in_code:
+        # An opener is closed only by the same marker of sufficient length.
+        fence = re.match(r'^ {0,3}(`{3,}|~{3,})(.*)$', line)
+        if in_code:
+            if (fence and fence.group(1)[0] == fence_char
+                    and len(fence.group(1)) >= fence_length
+                    and not fence.group(2).strip()):
                 _add_code_block(doc, code_lines)
                 code_lines = []
                 in_code = False
-                i += 1
-                continue
             else:
-                in_code = True
-                i += 1
-                continue
-        if in_code:
-            code_lines.append(line)
+                code_lines.append(line)
+            i += 1
+            continue
+        if fence and (fence.group(1)[0] != '`' or '`' not in fence.group(2)):
+            in_code = True
+            fence_char = fence.group(1)[0]
+            fence_length = len(fence.group(1))
+            i += 1
+            continue
+
+        # Page provenance inserted by mdclean is not document content.
+        if re.fullmatch(r'<!--\s*page\s+\d+\s*-->', stripped):
             i += 1
             continue
 
@@ -243,14 +264,16 @@ def _build_from_md(doc, md_text):
         # ── Table (simple pipe table) ──
         if '|' in stripped and stripped.count('|') >= 2:
             table_lines = _gather_table_lines(lines, i)
-            if len(table_lines) >= 2:  # header + at least one row
-                _add_table(doc, table_lines)
+            if len(table_lines) >= 2 and _add_table(doc, table_lines):
                 i += len(table_lines)
                 continue
 
         # ── Regular paragraph ──
         _add_paragraph(doc, stripped)
         i += 1
+
+    if in_code:
+        _add_code_block(doc, code_lines)
 
 def _add_heading(doc, text, level):
     """Add a heading with inline formatting."""
@@ -335,25 +358,20 @@ def _gather_table_lines(lines, start):
 
 def _add_table(doc, table_lines):
     """Build a Word table from pipe-table markdown."""
-    # Skip separator rows (| --- | --- |)
-    data_rows = [l for l in table_lines if not re.match(r'^[\s|:-]+$', l)]
-    if len(data_rows) < 2:
-        return
-    # Parse cells
-    rows = []
-    for line in data_rows:
-        cells = [c.strip() for c in line.split('|')]
-        # Remove leading/trailing empty (from leading/trailing |)
-        if cells and not cells[0]:
-            cells = cells[1:]
-        if cells and not cells[-1]:
-            cells = cells[:-1]
-        rows.append(cells)
+    from mdclean import _cells
+    rows = [_cells(line) for line in table_lines]
+    # A delimiter-shaped first row is content, not a table header.
+    if rows and all(re.fullmatch(r':?-+:?', cell) for cell in rows[0]):
+        return False
+    # Only the second row can be a Markdown table delimiter.
+    if len(rows) > 1 and all(re.fullmatch(r':?-+:?', cell) for cell in rows[1]):
+        rows.pop(1)
+    rows = [[cell.replace(r'\|', '|') for cell in row] for row in rows]
     if not rows:
-        return
+        return False
     ncols = max(len(r) for r in rows)
-    if ncols < 2:
-        return
+    if ncols < 1:
+        return False
     # Normalise width
     rows = [r + [''] * (ncols - len(r)) for r in rows]
 
@@ -371,6 +389,7 @@ def _add_table(doc, table_lines):
             run.font.size = Pt(10)
             if ri == 0:
                 run.bold = True  # header row
+    return True
 
 def _pandoc_fallback(md_text, output_path, title):
     """Convert via pandoc with a reference template if available."""
