@@ -72,8 +72,9 @@ def test_output_passes_gate(book_pdf):
     import mdclean
 
     cleaned = mdclean.clean(convert_pdf._pdf_markdown(book_pdf), title="book")
-    errors = [(c, m) for s, c, m in mdclean.analyze(cleaned) if s == "E"]
-    assert all(c == "E005" for c, _ in errors), errors
+    findings = mdclean.analyze(cleaned)
+    assert not [1 for s, _c, _m in findings if s == "E"], findings
+    assert any(s == "W" and c == "E005" for s, c, _m in findings)
 
 
 def test_paragraph_joining_preserves_content(book_pdf):

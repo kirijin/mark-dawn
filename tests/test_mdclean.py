@@ -363,8 +363,11 @@ def test_gate_flags_missing_chapters():
 def test_clean_output_reports_ambiguous_repeated_boundaries():
     src = _book(6) + "\n## Conclusion\n\nFinal thoughts.\n"
     cleaned = mdclean.clean(src, title="Test Book")
-    errors = [(c, m) for s, c, m in mdclean.analyze(cleaned) if s == "E"]
-    assert errors and all(c == "E005" for c, _ in errors)
+    findings = mdclean.analyze(cleaned)
+    # Retained boundary text is a review flag (W), not a navigation defect:
+    # the gate must pass conservative output with zero hard errors.
+    assert not [1 for s, _c, _m in findings if s == "E"]
+    assert any(s == "W" and c == "E005" for s, c, _m in findings)
 
 def test_emphasis_only_heading_is_dropped():
     """Regression: `## **` survived as a nameless heading with a bare `## `."""

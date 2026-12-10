@@ -141,8 +141,9 @@ python3 mdclean.py FILE.md -o OUT.md   # write a cleaned copy
 
 Findings are codes, not prose, so CI can fail on structure without failing on style:
 `E001` no H1 · `E003` level jump · `E004` page marker or caption in heading
-position · `E005` running header survived · `E006` emphasis in heading · `W001`
-oversized chapter · `W005` no chapter structure.
+position · `E006` emphasis in heading · `W001` oversized chapter · `E005`
+running header or folio survived (warning — review flag; de-noising is
+opt-in) · `W005` no chapter structure.
 
 ### Plugins
 
