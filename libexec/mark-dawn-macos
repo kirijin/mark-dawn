@@ -265,13 +265,45 @@ cmd_update() {
     # Refresh code + pinned requirements from the repo, then reinstall pins.
     # (A pinned -r install is a no-op unless the repo bumped the pins.)
     REPO_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/main"
-    if command -v curl &>/dev/null; then
-        curl -fsSL "$REPO_URL/requirements.txt" -o "$INSTALL_DIR/requirements.txt" 2>/dev/null
-        curl -fsSL "$REPO_URL/watcher.py"       -o "$WATCHER" 2>/dev/null
-        curl -fsSL "$REPO_URL/convert_pdf.py"   -o "$CONVERTER" 2>/dev/null
-        curl -fsSL "$REPO_URL/docx_styler.py"   -o "$VENV_DIR/bin/docx_styler.py" 2>/dev/null
-        chmod +x "$WATCHER" "$CONVERTER" "$VENV_DIR/bin/docx_styler.py" 2>/dev/null || true
-    fi
+    local -a staged=()
+    local script dest tmp
+    # Stage every download first and publish only when ALL succeeded: a
+    # failed or partial fetch must never truncate the live install (this
+    # block previously curled straight onto watcher.py, so a network error
+    # could leave a 0-byte watcher behind). mdclean.py is included —
+    # convert_pdf imports it, and skipping it caused version skew.
+    for script in requirements.txt watcher.py convert_pdf.py docx_styler.py mdclean.py; do
+        if [[ "$script" == requirements.txt ]]; then
+            dest="$INSTALL_DIR/requirements.txt"
+        else
+            dest="$VENV_DIR/bin/$script"
+        fi
+        tmp="${dest}.tmp"
+        if command -v curl &>/dev/null; then
+            curl -fsSL "$REPO_URL/$script" -o "$tmp" 2>/dev/null
+        elif command -v wget &>/dev/null; then
+            wget -qO "$tmp" "$REPO_URL/$script" 2>/dev/null
+        else
+            log "FAIL: neither curl nor wget found"
+            rm -f "${staged[@]}" 2>/dev/null
+            return 1
+        fi
+        if [[ ! -s "$tmp" ]] || [[ $(wc -c < "$tmp" | tr -d ' ') -lt 200 ]]; then
+            log "FAIL: $script download invalid or unreachable — update aborted, live install untouched"
+            rm -f "${staged[@]}" 2>/dev/null
+            return 1
+        fi
+        staged+=("$tmp")
+    done
+    for script in requirements.txt watcher.py convert_pdf.py docx_styler.py mdclean.py; do
+        if [[ "$script" == requirements.txt ]]; then
+            dest="$INSTALL_DIR/requirements.txt"
+        else
+            dest="$VENV_DIR/bin/$script"
+        fi
+        mv "${dest}.tmp" "$dest"
+    done
+    chmod +x "$WATCHER" "$CONVERTER" "$VENV_DIR/bin/docx_styler.py" "$VENV_DIR/bin/mdclean.py" 2>/dev/null || true
     echo "Packages with newer versions available:"
     "$VENV_DIR/bin/pip" list --outdated 2>/dev/null | tail -n +3 || true
     echo ""

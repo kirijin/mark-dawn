@@ -92,7 +92,10 @@ def markdown_to_docx(md_text: str, output_path: str | Path,
     lb.paragraph_format.left_indent = Cm(1.27)
 
     # ── Code style ──
-    cs = doc.styles.add_style('CodeBlock', 1)  # paragraph style
+    try:
+        cs = doc.styles['CodeBlock']  # reuse when this process already made one
+    except KeyError:
+        cs = doc.styles.add_style('CodeBlock', 1)  # paragraph style
     cs.font.name = 'Consolas'
     cs.font.size = Pt(9)
     cs.font.color.rgb = RGBColor(0x33, 0x33, 0x33)
@@ -358,8 +361,8 @@ def _gather_table_lines(lines, start):
 
 def _add_table(doc, table_lines):
     """Build a Word table from pipe-table markdown."""
-    from mdclean import _cells
-    rows = [_cells(line) for line in table_lines]
+    from mdclean import parse_table_cells
+    rows = [parse_table_cells(line) for line in table_lines]
     # A delimiter-shaped first row is content, not a table header.
     if rows and all(re.fullmatch(r':?-+:?', cell) for cell in rows[0]):
         return False

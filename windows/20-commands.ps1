@@ -58,7 +58,7 @@
     $startAnswer = Read-Host "Start mark-dawn watcher now? [Y/n]"
     if ($startAnswer -eq '' -or $startAnswer -match '^[yY]') {
         try {
-            $proc = Start-Process -FilePath $Script:_launcherPath -ArgumentList "start" -WindowStyle Hidden -PassThru
+            $proc = Start-Process -FilePath $Script:_launcherPath -ArgumentList "start" -WindowStyle Hidden -Wait -PassThru
             if ($proc.ExitCode -eq 0) {
                 Write-OK "mark-dawn watcher started"
             } else {

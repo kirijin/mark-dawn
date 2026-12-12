@@ -2,15 +2,22 @@
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
 # SPDX-License-Identifier: MIT
 """Tests for watcher.py — debounce queue, routing, retries and retention."""
-import os, sys, time, json, shutil
+import os, sys, time, json, shutil, types
 from pathlib import Path
 from unittest import mock
 import pytest
 
-# Fake watchdog before import (not installed in CI/test envs)
-sys.modules["watchdog"] = mock.MagicMock()
-sys.modules["watchdog.observers"] = mock.MagicMock()
-sys.modules["watchdog.events"] = mock.MagicMock()
+# Fake watchdog before import (not installed in CI/test envs). Scoped to the
+# import via patch.dict so sibling test files get the real module back.
+watchdog = types.ModuleType('watchdog')
+observers = types.ModuleType('watchdog.observers')
+events = types.ModuleType('watchdog.events')
+observers.Observer = object
+events.FileSystemEventHandler = object
+with mock.patch.dict(sys.modules, {'watchdog': watchdog, 'watchdog.observers': observers,
+                                  'watchdog.events': events}):
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+    import watcher
 
 _tmp = Path("/tmp/md-watcher-test")
 os.environ["MARK_DAWN_INBOX_DIR"] = str(_tmp / "Inbox")
@@ -162,7 +169,7 @@ class TestProcessPending:
         with (
             mock.patch.object(watcher, "_stable_size", return_value=True),
             mock.patch.object(watcher, "process_file", return_value="busy"),
-            mock.patch.object(watcher, "_move_failed") as mf,
+            mock.patch.object(watcher, "_report_final_failure") as mf,
         ):
             for i in range(10):
                 watcher._process_pending(time.time() + 1000 * (i + 1))
@@ -177,7 +184,7 @@ class TestProcessPending:
         with (
             mock.patch.object(watcher, "_stable_size", return_value=True),
             mock.patch.object(watcher, "process_file", return_value=False),
-            mock.patch.object(watcher, "_move_failed") as mf,
+            mock.patch.object(watcher, "_report_final_failure") as mf,
         ):
             watcher._process_pending(time.time())           # attempt 1 → retry
             assert mf.call_count == 0
@@ -195,7 +202,7 @@ class TestMoveFailed:
         p = watcher.INBOX / "dup.pdf"
         p.touch()
         (watcher.FAILED / "dup.pdf").write_bytes(b"existing")
-        watcher._move_failed(p)
+        watcher._report_final_failure(p)
         assert p.exists()
         assert (watcher.FAILED / "dup.pdf").read_bytes() == b"existing"
 

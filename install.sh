@@ -169,7 +169,12 @@ if [ "$PLATFORM" = "macos" ]; then
     chmod +x "$INSTALLER_TMP"
     ok "macOS installer downloaded"
     step "3/5" "Running macOS installer..."
-    exec "$INSTALLER_TMP" "${ORIGINAL_ARGS[@]}"
+    # Run as a child so the mktemp dir can be removed afterwards (exec would
+    # leak it); the child's exit code is preserved.
+    rc=0
+    "$INSTALLER_TMP" "${ORIGINAL_ARGS[@]}" || rc=$?
+    rm -f "$INSTALLER_TMP"
+    exit "$rc"
 fi
 
 # Linux continues below -------------------------------------------------------
@@ -224,27 +229,30 @@ fi
 step "4/5" "Installing launcher to ${INSTALL_PATH}..."
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR"
 
+# Stage the download beside the destination and publish with mv: a failed or
+# partial fetch must never destroy an existing working launcher (a direct
+# -o onto INSTALL_PATH could truncate it mid-update).
 if command -v curl >/dev/null 2>&1; then
-    curl -fsSL "$LAUNCHER_URL" -o "$INSTALL_PATH" || fail "Download failed"
+    curl -fsSL "$LAUNCHER_URL" -o "$INSTALL_PATH.tmp" || { rm -f "$INSTALL_PATH.tmp"; fail "Download failed"; }
 elif command -v wget >/dev/null 2>&1; then
-    wget -qO "$INSTALL_PATH" "$LAUNCHER_URL" || fail "Download failed"
+    wget -qO "$INSTALL_PATH.tmp" "$LAUNCHER_URL" || { rm -f "$INSTALL_PATH.tmp"; fail "Download failed"; }
 else
     fail "Neither curl nor wget found."
 fi
 
-chmod +x "$INSTALL_PATH"
-SIZE=$(wc -c < "$INSTALL_PATH" | tr -d ' ')
+SIZE=$(wc -c < "$INSTALL_PATH.tmp" | tr -d ' ')
 if [[ "$SIZE" -lt 500 ]]; then
-    rm -f "$INSTALL_PATH"
+    rm -f "$INSTALL_PATH.tmp"
     fail "Launcher too small (${SIZE}B) — invalid download"
 fi
+mv "$INSTALL_PATH.tmp" "$INSTALL_PATH"
+chmod +x "$INSTALL_PATH"
 ok "Launcher installed (${SIZE}B, executable)"
 
 # Save config
 DATA_DIR="${ARG_DATA_DIR:-$HOME/Documents}"
 cat > "$CONFIG_FILE" <<EOF
 # mark-dawn configuration
-image="docker.io/kirijin/mark-dawn:latest"
 data_dir="$DATA_DIR"
 langs="$ARG_LANGS"
 runtime="$RUNTIME"

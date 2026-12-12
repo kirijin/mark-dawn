@@ -43,7 +43,8 @@ import sys
 
 from pathlib import Path
 
-__all__ = ["clean", "analyze", "split_pages", "render_frontmatter", "main"]
+__all__ = ["clean", "analyze", "split_pages", "render_frontmatter",
+           "parse_table_cells", "main"]
 
 # ---------------------------------------------------------------------------
 # Patterns
@@ -549,6 +550,10 @@ def _cells(row: str):
 
 def _render_row(cells):
     return "| " + " | ".join(cells) + " |"
+
+
+# Public alias: docx_styler parses the same pipe-table grammar.
+parse_table_cells = _cells
 
 
 def _normalize_tables(lines):

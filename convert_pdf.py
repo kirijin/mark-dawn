@@ -870,6 +870,9 @@ def _handle_pdf(file_path, out_md):
     if n == 0:
         print("PDF has no pages; nothing to convert.", file=sys.stderr)
         sys.exit(1)
+    # Belt-and-braces at the handler boundary: _pdf_text_ratio already raises,
+    # but tests (and future refactors) can bypass it — the cap must hold here
+    # regardless of how the page count was obtained.
     if n > MAX_PAGES:
         raise ValueError(f"PDF has {n} pages; limit is {MAX_PAGES} (MARK_DAWN_MAX_PAGES)")
     if avg > 100 and _text_layer_trustworthy(file_path):
@@ -944,18 +947,17 @@ def _handle_djvu(file_path, out_md):
                                env=_build_env())
                 if not ppm.exists():
                     raise RuntimeError(f"DjVu render produced no image for page {i + 1}")
-                if ppm.exists():
-                    img = PImage.open(str(ppm))
-                    w, h = img.size
-                    if w > MAX_DIM or h > MAX_DIM:
-                        s = min(MAX_DIM / w, MAX_DIM / h)
-                        img = img.resize((int(w * s), int(h * s)), PImage.LANCZOS)
-                    img.info["dpi"] = (200, 200)
-                    # Materialise pixels before the source PPM is unlinked (PIL is
-                    # lazy; otherwise save() may read from a deleted file).
-                    img.load()
-                    images.append(img)
-                    ppm.unlink()
+                img = PImage.open(str(ppm))
+                w, h = img.size
+                if w > MAX_DIM or h > MAX_DIM:
+                    s = min(MAX_DIM / w, MAX_DIM / h)
+                    img = img.resize((int(w * s), int(h * s)), PImage.LANCZOS)
+                img.info["dpi"] = (200, 200)
+                # Materialise pixels before the source PPM is unlinked (PIL is
+                # lazy; otherwise save() may read from a deleted file).
+                img.load()
+                images.append(img)
+                ppm.unlink()
             if images:
                 print(f"  Rendered {len(images)} page(s) via ddjvu")
                 _ocr_with_rapidocr(images, out_md, source=file_path.name)

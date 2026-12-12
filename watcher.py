@@ -11,7 +11,8 @@ debounces, retries, and retains originals.
 Env schema (same one every launcher passes):
   MARK_DAWN_INBOX_DIR    watch folder         (default ~/Documents/Inbox)
   MARK_DAWN_OUT_DIR      output folder        (default ~/Documents/Research)
-  MARK_DAWN_FAILED_DIR   failed-input folder  (default ~/Documents/Inbox_Failed)
+  MARK_DAWN_FAILED_DIR   legacy failed-input folder (retained for compat; the
+                         watcher keeps originals in the inbox on failure)
   MARK_DAWN_CONVERTER    convert_pdf.py path  (default: this script's directory)
   MARK_DAWN_PID          pid file to write    (Windows launcher relies on it)
   MARK_DAWN_STATE_FILE   JSON status file     (the `status` command reads it)
@@ -37,7 +38,7 @@ INBOX_ROOT = str(INBOX.resolve())
 DEBOUNCE = 3.0        # seconds without modification before a file is processed
 RETRY_DELAY = 30.0    # base backoff between failed attempts
 MAX_ATTEMPTS = 3      # attempts before reporting failure
-CONVERT_TIMEOUT = 900
+CONVERT_TIMEOUT = int(os.environ.get("MARK_DAWN_CONVERT_TIMEOUT", "900"))
 
 SUPPORTED = {".pdf", ".djvu", ".tiff", ".tif", ".jpeg", ".jpg", ".png",
              ".bmp", ".webp", ".docx", ".xlsx", ".pptx", ".html", ".csv", ".rtf"}
@@ -122,6 +123,10 @@ def _touch(p):
     if p.name.startswith(".") or p.suffix.lower() not in SUPPORTED:
         return
     if not _safe_inbox_path(p):
+        # A supported file that cannot be resolved (permissions, symlink,
+        # vanished mid-scan) must not vanish silently: that is how an
+        # environment-level block once hid an inbox for hours.
+        log(f"Rejected unreadable or unsafe inbox entry, skipping: {p.name}")
         return
     with _pending_lock:
         if p not in _pending:
@@ -230,9 +235,42 @@ def _quality_report(path):
         return None
 
 
-def _move_failed(path):
+def _report_final_failure(path):
     log(f"FAIL: {path.name} remains in inbox after {MAX_ATTEMPTS} attempts")
     _note_result(path.name, "failed", "")
+
+
+def _handle_result(p, info, result):
+    """Shared result dispatch: reschedule busy/changed, count real failures.
+
+    Used by both the inline (workers == 1) loop and the thread-pool worker —
+    the retry semantics must not drift between the two paths.
+    """
+    if result is True:
+        return
+    if isinstance(result, str):
+        # Busy and changed inputs are rescheduled without counting a failure.
+        info["ready_at"] = time.time() + (DEBOUNCE if result == "changed" else RETRY_DELAY)
+        if result == "changed":
+            info["attempts"] = 0
+        with _pending_lock:
+            _pending.setdefault(p, info)
+        return
+    info["attempts"] += 1
+    if info["attempts"] < MAX_ATTEMPTS:
+        info["ready_at"] = time.time() + RETRY_DELAY * info["attempts"]
+        with _pending_lock:
+            _pending.setdefault(p, info)
+        log(f"Retry {info['attempts']}/{MAX_ATTEMPTS} in "
+            f"{int(RETRY_DELAY * info['attempts'])}s: {p.name}")
+    else:
+        _report_final_failure(p)
+
+
+def _worker(p, info):
+    """Process one ready file in a worker thread; handle retry/busy/failed."""
+    result = process_file(p)
+    _handle_result(p, info, result)
 
 
 def _fingerprint(path, max_bytes=None):
@@ -340,30 +378,6 @@ def process_file(path):
     return False
 
 
-def _worker(p, info):
-    """Process one ready file in a worker thread; handle retry/busy/failed."""
-    global _pending
-    result = process_file(p)
-    if result is True:
-        return
-    if isinstance(result, str):
-        info["ready_at"] = time.time() + (DEBOUNCE if result == "changed" else RETRY_DELAY)
-        if result == "changed":
-            info["attempts"] = 0
-        with _pending_lock:
-            _pending.setdefault(p, info)
-        return
-    info["attempts"] += 1
-    if info["attempts"] < MAX_ATTEMPTS:
-        info["ready_at"] = time.time() + RETRY_DELAY * info["attempts"]
-        with _pending_lock:
-            _pending.setdefault(p, info)
-        log(f"Retry {info['attempts']}/{MAX_ATTEMPTS} in "
-            f"{int(RETRY_DELAY * info['attempts'])}s: {p.name}")
-    else:
-        _move_failed(p)
-
-
 def _requeue_if_absent(p, info, ready_at):
     with _pending_lock:
         if p not in _pending:
@@ -401,25 +415,7 @@ def _process_pending(now):
         _state["status"] = "idle"
         _state["current"] = ""
         _save_state()
-        if result is True:
-            continue
-        if isinstance(result, str):
-            # Busy and changed inputs are rescheduled without counting a failure.
-            info["ready_at"] = time.time() + (DEBOUNCE if result == "changed" else RETRY_DELAY)
-            if result == "changed":
-                info["attempts"] = 0
-            with _pending_lock:
-                _pending.setdefault(p, info)
-            continue
-        info["attempts"] += 1
-        if info["attempts"] < MAX_ATTEMPTS:
-            info["ready_at"] = time.time() + RETRY_DELAY * info["attempts"]
-            with _pending_lock:
-                _pending.setdefault(p, info)
-            log(f"Retry {info['attempts']}/{MAX_ATTEMPTS} in "
-                f"{int(RETRY_DELAY * info['attempts'])}s: {p.name}")
-        else:
-            _move_failed(p)
+        _handle_result(p, info, result)
     return handled
 
 
@@ -427,8 +423,12 @@ def _backlog():
     """Pick up files that were already in the inbox before we started."""
     try:
         for p in INBOX.rglob("*"):
-            if p.is_file():
-                _touch(p)
+            if p.is_dir():
+                continue
+            # Every non-directory entry goes through _touch: it filters by
+            # suffix and logs entries it has to reject, so an unreadable
+            # supported file is never silently dropped.
+            _touch(p)
     except Exception as e:
         log(f"Backlog scan error: {e}")
     if _pending:

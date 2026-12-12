@@ -33,6 +33,9 @@ powershell -c "iwr -Uri 'https://raw.githubusercontent.com/kirijin/mark-dawn/mai
 ```
 
 Self-contained in `%USERPROFILE%\mark-dawn\`. No admin, no package manager.
+The installer adds a Windows Defender exclusion for the install directory
+(removed on uninstall) so on-access scanning does not throttle conversions —
+delete the exclusion if you prefer full scanning.
 
 ## Use
 
@@ -45,7 +48,11 @@ mark-dawn convert scan.pdf --langs eng+rus
 mark-dawn logs                  # follow watcher logs
 mark-dawn status
 mark-dawn update
+mark-dawn install-systemd       # Linux: start on boot as a user service
 ```
+
+`install-service` is the macOS equivalent (`launchd`); remove either with
+`mark-dawn uninstall`.
 
 Windows:
 ```powershell
@@ -175,6 +182,7 @@ Environment variables (also `mark-dawn config set --data-dir ~/Docs --langs eng+
 | `MARK_DAWN_MAX_INPUT_MB` | `200` | input size cap |
 | `MARK_DAWN_WORKERS` | `1` | watcher threads |
 | `MARK_DAWN_STATUS_PORT` | `0` | HTTP status endpoint (0 = off) |
+| `MARK_DAWN_CONVERT_TIMEOUT` | `900` | per-conversion timeout in seconds |
 | `MARK_DAWN_KEEP_RAW` | unset | write `.raw` sidecar |
 | `MARK_DAWN_LLM_URL` | unset | optional LLM cleanup endpoint |
 | `MARK_DAWN_LLM_CLEANUP` | unset | enable LLM cleanup (`1`) |
@@ -196,7 +204,7 @@ python3 convert_pdf.py ~/doc.pdf
 
 ## Troubleshooting
 
-- **Container won't start (Linux)**: ensure podman/docker runs (`podman info`). The launcher handles SELinux `:Z` mounts.
+- **Container won't start (Linux)**: ensure podman/docker runs (`podman info`). The launcher runs containers with `--security-opt label=disable` and `--userns=keep-id`: files dropped into the inbox **after** container start otherwise carry a host SELinux label the confined container cannot read (and the old `:Z` relabel only covered content present at start), and the image's non-root user could not write the mounts.
 - **OCR inaccurate / missing languages**: `mark-dawn config set --langs eng+spa+ara+por && mark-dawn restart`.
 - **`--docx` ignored**: old `entrypoint.sh` dropped args — fixed. `mark-dawn update`.
 - **macOS Apple Container won't start**: check arch — `container run --rm --arch linux/arm64 docker.io/kirijin/mark-dawn:latest uname -m`.

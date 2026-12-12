@@ -32,6 +32,7 @@ MACOS_MAJOR=$(echo "$MACOS_VERSION" | cut -d'.' -f1)
 ok "macOS $MACOS_VERSION (major: $MACOS_MAJOR)"
 
 # --- Route to the right installer ------------------------------------------
+DOWNLOADED=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
 if [[ "$MACOS_MAJOR" -ge 26 ]]; then
@@ -58,8 +59,16 @@ if [[ "$MACOS_MAJOR" -ge 26 ]]; then
             fail "Need curl or wget to download installer"
         fi
         chmod +x "$INSTALLER"
+        DOWNLOADED="$INSTALLER"
     fi
-    exec "$INSTALLER" "$@"
+    # Run as a child (not exec) so a downloaded fallback's mktemp dir can be
+    # cleaned up instead of leaking; the exit code is preserved either way.
+    rc=0
+    "$INSTALLER" "$@" || rc=$?
+    if [[ -n "$DOWNLOADED" ]]; then
+        rm -f "$DOWNLOADED"
+    fi
+    exit "$rc"
 else
     step "2/3" "macOS pre-26 detected — using Homebrew + Python venv path"
     echo ""
@@ -83,6 +92,14 @@ else
             fail "Need curl or wget to download installer"
         fi
         chmod +x "$INSTALLER"
+        DOWNLOADED="$INSTALLER"
     fi
-    exec "$INSTALLER" "$@"
+    # Run as a child (not exec) so a downloaded fallback's mktemp dir can be
+    # cleaned up instead of leaking; the exit code is preserved either way.
+    rc=0
+    "$INSTALLER" "$@" || rc=$?
+    if [[ -n "$DOWNLOADED" ]]; then
+        rm -f "$DOWNLOADED"
+    fi
+    exit "$rc"
 fi

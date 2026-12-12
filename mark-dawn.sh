@@ -182,12 +182,14 @@ container_env() {
 
 # Forward README-documented optional toggles into the container when set on
 # the host. Path-based settings (plugin dirs) need mounts and are skipped.
+OPTIONAL_ENV_VARS=(MARK_DAWN_MAX_DIM MARK_DAWN_DESKEW MARK_DAWN_RTL MARK_DAWN_XY_CUT \
+                   MARK_DAWN_SCRIPT_FIX MARK_DAWN_MAX_INPUT_MB MARK_DAWN_WORKERS \
+                   MARK_DAWN_STATUS_PORT MARK_DAWN_KEEP_RAW MARK_DAWN_CONVERT_TIMEOUT \
+                   MARK_DAWN_LLM_URL MARK_DAWN_LLM_CLEANUP MARK_DAWN_PLUGINS)
+
 forward_optional_env() {
     local var
-    for var in MARK_DAWN_MAX_DIM MARK_DAWN_DESKEW MARK_DAWN_RTL MARK_DAWN_XY_CUT \
-               MARK_DAWN_SCRIPT_FIX MARK_DAWN_MAX_INPUT_MB MARK_DAWN_WORKERS \
-               MARK_DAWN_STATUS_PORT MARK_DAWN_KEEP_RAW MARK_DAWN_LLM_URL \
-               MARK_DAWN_LLM_CLEANUP MARK_DAWN_PLUGINS; do
+    for var in "${OPTIONAL_ENV_VARS[@]}"; do
         if [[ -n "${!var:-}" ]]; then
             CONTAINER_ENV+=(-e "$var=${!var}")
         fi
@@ -297,7 +299,7 @@ cmd_status() {
     echo "Data:     $DATA_DIR"
     echo "Config:   $CONFIG_FILE"
     echo "Log:      $LOG_FILE"
-    echo "  State:    $DATA_DIR/Research/.mark-dawn-processed/state.json"
+    echo "State:    $DATA_DIR/Research/.mark-dawn-processed/state.json"
     echo "Languages: $LANGS"
     echo ""
     $RUNTIME ps --filter name=mark-dawn --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
@@ -345,6 +347,14 @@ cmd_install_systemd() {
     systemd_research=$(systemd_quote "$DATA_DIR/Research:/data/Research:Z")
     systemd_failed=$(systemd_quote "$DATA_DIR/Inbox_Failed:/data/Inbox_Failed:Z")
     systemd_runtime=$(systemd_quote "$(command -v "$RUNTIME")")
+    # Forward the optional toggles that are set on the host into the unit, so
+    # a service install matches what `mark-dawn start` would run.
+    local optional_env_lines="" opt_var
+    for opt_var in "${OPTIONAL_ENV_VARS[@]}"; do
+        if [[ -n "${!opt_var:-}" ]]; then
+            optional_env_lines+="Environment=$opt_var=$(systemd_quote "${!opt_var}" environment)"$'\n'
+        fi
+    done
     local unit="$HOME/.config/systemd/user/mark-dawn.service"
     mkdir -p "$(dirname "$unit")"
     # Foreground `podman run --rm` so systemd tracks the watcher process
@@ -365,6 +375,7 @@ Environment=MARK_DAWN_INBOX_DIR=/data/Inbox
 Environment=MARK_DAWN_OUT_DIR=/data/Research
 Environment=MARK_DAWN_FAILED_DIR=/data/Inbox_Failed
 Environment=$systemd_max
+${optional_env_lines}
 Environment=MARK_DAWN_STATE_FILE=/data/Research/.mark-dawn-processed/state.json
 ExecStart=$systemd_runtime run --rm --name mark-dawn --security-opt label=disable --userns=keep-id:uid=999,gid=999 \
     -v $systemd_inbox -v $systemd_research -v $systemd_failed -e MARK_DAWN_LANGS -e MARK_DAWN_INBOX_DIR -e MARK_DAWN_OUT_DIR -e MARK_DAWN_FAILED_DIR -e MARK_DAWN_MAX_PAGES -e MARK_DAWN_STATE_FILE $systemd_image watcher

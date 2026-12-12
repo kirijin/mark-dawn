@@ -148,6 +148,20 @@ class Retention(unittest.TestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(results, [True, True])
 
+    def test_unsafe_supported_entry_is_logged_not_silent(self):
+        outside = self.root / 'outside.bin'
+        outside.write_bytes(b'secret')
+        link = watcher.INBOX / 'linked.pdf'
+        link.symlink_to(outside)
+        with mock.patch.object(watcher, 'log') as log:
+            watcher._touch(link)
+        self.assertTrue(
+            any('Rejected' in str(c) for c in log.call_args_list),
+            "a supported file failing the safety check must be logged, "
+            "not silently dropped",
+        )
+        self.assertNotIn(link, watcher._pending)
+
     def test_failed_attempts_do_not_move_source(self):
         watcher._pending[self.source] = {'seen': 0, 'attempts': watcher.MAX_ATTEMPTS - 1, 'ready_at': 0}
         with mock.patch.object(watcher, '_stable_size', return_value=True), \
