@@ -238,6 +238,7 @@ cmd_start() {
     forward_optional_env
     $RUNTIME run -d --name mark-dawn --restart unless-stopped \
         --security-opt label=disable \
+        --userns=keep-id:uid=999,gid=999 \
         "${VOLUMES[@]}" \
         "${CONTAINER_ENV[@]}" \
         -e "MARK_DAWN_LANGS=$LANGS" \
@@ -278,7 +279,7 @@ cmd_convert() {
     volume_args
     container_env
     forward_optional_env
-    $RUNTIME run --rm --security-opt label=disable \
+    $RUNTIME run --rm --security-opt label=disable --userns=keep-id:uid=999,gid=999 \
         "${VOLUMES[@]}" \
         "${CONTAINER_ENV[@]}" \
         -v "$(dirname "$file_path"):/input:Z" \
@@ -365,7 +366,7 @@ Environment=MARK_DAWN_OUT_DIR=/data/Research
 Environment=MARK_DAWN_FAILED_DIR=/data/Inbox_Failed
 Environment=$systemd_max
 Environment=MARK_DAWN_STATE_FILE=/data/Research/.mark-dawn-processed/state.json
-ExecStart=$systemd_runtime run --rm --name mark-dawn --security-opt label=disable \
+ExecStart=$systemd_runtime run --rm --name mark-dawn --security-opt label=disable --userns=keep-id:uid=999,gid=999 \
     -v $systemd_inbox -v $systemd_research -v $systemd_failed -e MARK_DAWN_LANGS -e MARK_DAWN_INBOX_DIR -e MARK_DAWN_OUT_DIR -e MARK_DAWN_FAILED_DIR -e MARK_DAWN_MAX_PAGES -e MARK_DAWN_STATE_FILE $systemd_image watcher
 ExecStop=$systemd_runtime stop -t 10 mark-dawn
 
