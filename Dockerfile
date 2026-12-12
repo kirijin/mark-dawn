@@ -12,6 +12,21 @@ COPY requirements.txt /tmp/
 RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r /tmp/requirements.txt
 
+# Pre-seed the PP-OCRv5 cyrillic rec model (mobile tier): the bundled V6
+# small rec model cannot serve cyrillic, and downloading at first use would
+# make OCR depend on runtime network (and fail: the runtime user cannot
+# write into root-owned site-packages). The rec model loads lazily on the
+# first inference that actually has detections, so the seed must RUN the
+# engine on an image with text — bare construction downloads nothing.
+RUN python -c "from PIL import Image, ImageDraw; \
+    from rapidocr import RapidOCR; \
+    from rapidocr.utils.typings import ModelType, OCRVersion; \
+    img = Image.new('RGB', (400, 80), 'white'); \
+    ImageDraw.Draw(img).text((10, 20), 'seed', fill='black'); \
+    eng = RapidOCR(params={'Rec.lang_type': 'cyrillic', 'Rec.ocr_version': OCRVersion.PPOCRV5, 'Rec.model_type': ModelType.MOBILE}); \
+    eng(img)" \
+    && chmod -R a+rX /usr/local/lib/python3.12/site-packages/rapidocr/models/
+
 COPY convert_pdf.py /usr/local/bin/
 COPY docx_styler.py /usr/local/bin/
 COPY mdclean.py /usr/local/bin/

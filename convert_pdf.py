@@ -31,11 +31,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 try:
     from rapidocr import RapidOCR
-    from rapidocr.utils.typings import OCRVersion
+    from rapidocr.utils.typings import ModelType, OCRVersion
     HAS_RAPIDOCR = True
 except ImportError:
     RapidOCR = None
     OCRVersion = None
+    ModelType = None
     HAS_RAPIDOCR = False
 # Some versions print an import warning to stdout; keep JSON output clean.
 if "--json-result" in sys.argv:
@@ -716,14 +717,18 @@ _LANG_MAP = {
     "por": "pt", "ara": "arabic", "kor": "korean",
 }
 
+# Scripts the bundled PP-OCRv6 small rec model cannot serve (its supported
+# set is latin-script + ch + japan + chinese_cht). These fall to the V5
+# per-script models, which rapidocr only ships in mobile/server tiers.
 _V5_LANGS = {"cyrillic", "arabic", "devanagari", "el", "eslav", "korean",
-             "ta", "te", "th", "latin"}
+             "ta", "te", "th"}
 
 
 def _primary_rapidocr_lang():
-    """Pick the primary RapidOCR (lang_type, OCRVersion) from MARK_DAWN_LANGS."""
+    """Pick the primary RapidOCR (lang_type, OCRVersion, ModelType) from
+    MARK_DAWN_LANGS."""
     if OCRVersion is None:
-        return "en", None
+        return "en", None, None
     codes = [c.strip() for c in OCRLANGS.replace("+", ",").split(",") if c.strip()]
     mapped = [_LANG_MAP.get(c, c) for c in codes]
     # Prefer first non-english, else first.
@@ -733,18 +738,23 @@ def _primary_rapidocr_lang():
             primary = m
             break
     if primary in _V5_LANGS:
-        return primary, OCRVersion.PPOCRV5
-    return primary, OCRVersion.PPOCRV6
+        # V5 per-script rec models exist only in mobile/server tiers; the
+        # default `small` tier resolves to no model ("Invalid OCR
+        # configuration" on first page). V5 models are fetched on first use
+        # (or pre-seeded into the image); V6 small cannot serve these scripts.
+        return primary, OCRVersion.PPOCRV5, ModelType.MOBILE
+    return primary, OCRVersion.PPOCRV6, ModelType.SMALL
 
 
 def _make_rapidocr_engine():
     if not HAS_RAPIDOCR:
         raise RuntimeError("rapidocr is not installed")
-    lang, version = _primary_rapidocr_lang()
+    lang, version, model_type = _primary_rapidocr_lang()
     try:
         if version is None:
             return RapidOCR()
-        return RapidOCR(params={"Rec.lang_type": lang, "Rec.ocr_version": version})
+        return RapidOCR(params={"Rec.lang_type": lang, "Rec.ocr_version": version,
+                                "Rec.model_type": model_type})
     except Exception:
         return RapidOCR()
 
