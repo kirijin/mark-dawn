@@ -177,6 +177,7 @@ volume_args() {
 # fall back to $HOME/Documents (root) which is not volume-mounted.
 container_env() {
     CONTAINER_ENV=(-e MARK_DAWN_INBOX_DIR=/data/Inbox -e MARK_DAWN_OUT_DIR=/data/Research -e MARK_DAWN_FAILED_DIR=/data/Inbox_Failed -e "MARK_DAWN_MAX_PAGES=${MARK_DAWN_MAX_PAGES:-50}")
+    CONTAINER_ENV+=(-e "MARK_DAWN_STATE_FILE=/data/Research/.mark-dawn-processed/state.json")
 }
 
 # Forward README-documented optional toggles into the container when set on
@@ -236,6 +237,7 @@ cmd_start() {
     container_env
     forward_optional_env
     $RUNTIME run -d --name mark-dawn --restart unless-stopped \
+        --security-opt label=disable \
         "${VOLUMES[@]}" \
         "${CONTAINER_ENV[@]}" \
         -e "MARK_DAWN_LANGS=$LANGS" \
@@ -276,7 +278,7 @@ cmd_convert() {
     volume_args
     container_env
     forward_optional_env
-    $RUNTIME run --rm \
+    $RUNTIME run --rm --security-opt label=disable \
         "${VOLUMES[@]}" \
         "${CONTAINER_ENV[@]}" \
         -v "$(dirname "$file_path"):/input:Z" \
@@ -294,6 +296,7 @@ cmd_status() {
     echo "Data:     $DATA_DIR"
     echo "Config:   $CONFIG_FILE"
     echo "Log:      $LOG_FILE"
+    echo "  State:    $DATA_DIR/Research/.mark-dawn-processed/state.json"
     echo "Languages: $LANGS"
     echo ""
     $RUNTIME ps --filter name=mark-dawn --format "table {{.Names}}\t{{.Status}}\t{{.Image}}"
@@ -361,8 +364,9 @@ Environment=MARK_DAWN_INBOX_DIR=/data/Inbox
 Environment=MARK_DAWN_OUT_DIR=/data/Research
 Environment=MARK_DAWN_FAILED_DIR=/data/Inbox_Failed
 Environment=$systemd_max
-ExecStart=$systemd_runtime run --rm --name mark-dawn \
-    -v $systemd_inbox -v $systemd_research -v $systemd_failed -e MARK_DAWN_LANGS -e MARK_DAWN_INBOX_DIR -e MARK_DAWN_OUT_DIR -e MARK_DAWN_FAILED_DIR -e MARK_DAWN_MAX_PAGES $systemd_image watcher
+Environment=MARK_DAWN_STATE_FILE=/data/Research/.mark-dawn-processed/state.json
+ExecStart=$systemd_runtime run --rm --name mark-dawn --security-opt label=disable \
+    -v $systemd_inbox -v $systemd_research -v $systemd_failed -e MARK_DAWN_LANGS -e MARK_DAWN_INBOX_DIR -e MARK_DAWN_OUT_DIR -e MARK_DAWN_FAILED_DIR -e MARK_DAWN_MAX_PAGES -e MARK_DAWN_STATE_FILE $systemd_image watcher
 ExecStop=$systemd_runtime stop -t 10 mark-dawn
 
 [Install]
