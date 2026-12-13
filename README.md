@@ -11,6 +11,8 @@
 
 mark-dawn watches a folder and converts anything you drop in: scanned PDFs (OCR), digital PDFs, DjVu, photos of documents, Office files. Optional styled DOCX output.
 
+For the GitHub share card, upload `assets/markdawn-social-preview.png` under repo Settings → General → Social preview.
+
 ## Install
 
 All installers need no root/sudo and put `mark-dawn` in `~/.local/bin/`.
