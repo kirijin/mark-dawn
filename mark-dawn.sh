@@ -1,6 +1,6 @@
 #!/bin/bash
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 set -euo pipefail
 [[ -n "${MARK_DAWN_DEBUG:-}" ]] && set -x
 

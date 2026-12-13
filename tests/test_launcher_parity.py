@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 [NAME] <[EMAIL]>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Drift guard for the per-platform launchers.
 
 The three launchers (Linux container, macOS Apple Container, macOS

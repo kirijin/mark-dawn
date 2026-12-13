@@ -1,5 +1,5 @@
 ﻿# SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Compatibility entry point. The orchestrator lives in mark-dawn.ps1 and its
 # modules live under windows/. This shim keeps old one-liner URLs working.

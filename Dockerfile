@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 
 FROM python:3.12-slim
 
@@ -51,7 +51,7 @@ ENV MARK_DAWN_INBOX_DIR=/data/Inbox \
 LABEL org.opencontainers.image.title="mark-dawn" \
       org.opencontainers.image.description="Universal Document to Markdown Pipeline" \
       org.opencontainers.image.source="https://github.com/kirijin/mark-dawn" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
 USER markdawn
 RUN mkdir -p /workspace/tmp && chmod 700 /workspace/tmp 2>/dev/null || true

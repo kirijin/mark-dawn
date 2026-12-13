@@ -1,5 +1,5 @@
 <!-- SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com> -->
-<!-- SPDX-License-Identifier: MIT -->
+<!-- SPDX-License-Identifier: AGPL-3.0-or-later -->
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/kirijin/mark-dawn/main/logo.png" width="200">
@@ -212,9 +212,28 @@ python3 convert_pdf.py ~/doc.pdf
 
 ## Credits
 
-- [pymupdf4llm](https://pypi.org/project/pymupdf4llm/) — PDF→Markdown
-- [markitdown](https://pypi.org/project/markitdown/) — Office docs→Markdown
-- [RapidOCR](https://github.com/RapidAI/RapidOCR) — ONNX OCR, replaces Tesseract
-- [onnxruntime](https://onnxruntime.ai/) — inference engine
-- [djvulibre](https://djvu.sourceforge.net/) — DjVu processing
-- [watchdog](https://pypi.org/project/watchdog/) — filesystem watcher
+- [pymupdf4llm](https://pypi.org/project/pymupdf4llm/) — PDF→Markdown (AGPL-3.0)
+- [markitdown](https://pypi.org/project/markitdown/) — Office docs→Markdown (MIT)
+- [RapidOCR](https://github.com/RapidAI/RapidOCR) — ONNX OCR, replaces Tesseract (Apache-2.0)
+- [onnxruntime](https://onnxruntime.ai/) — inference engine (MIT)
+- [djvulibre](https://djvu.sourceforge.net/) — DjVu processing (GPL-2.0-or-later)
+- [watchdog](https://pypi.org/project/watchdog/) — filesystem watcher (MIT)
+- [pandoc](https://pandoc.org/) — Markdown→DOCX styling (GPL-2.0-or-later)
+- [python-docx](https://github.com/python-openxml/python-docx) — DOCX manipulation (MIT)
+- [Pillow](https://python-pillow.org/) — image handling (MIT-CMU)
+
+## License
+
+mark-dawn is licensed under the GNU Affero General Public License, either
+version 3 or (at your option) any later version (SPDX: `AGPL-3.0-or-later`).
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU Affero General Public License as published by the Free
+Software Foundation, either version 3 of the License, or (at your option) any
+later version.
+
+Notes on the dependency licences: the PDF conversion path imports
+PyMuPDF/pymupdf4llm, which is AGPL-3.0 (or a commercial Artifex licence), so
+the distributed pipeline is AGPL-3.0 as a combined work. pandoc and djvulibre
+are invoked as separate programs and remain under their own licences
+(GPL-2.0-or-later). Releases up to and including f38114e were distributed
+under the MIT licence; those versions remain MIT.

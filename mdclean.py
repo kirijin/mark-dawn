@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """mdclean — enforce Markdown readability rules on mark-dawn output.
 
 Pure stdlib, deterministic, no model. Runs inside convert_pdf.py before the

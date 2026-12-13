@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # ============================================================================
 # mark-dawn one-command installer — Linux + macOS
 # Usage:  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/main/install.sh | bash

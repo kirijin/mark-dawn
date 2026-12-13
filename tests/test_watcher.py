@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Tests for watcher.py — debounce queue, routing, retries and retention."""
 import os, sys, time, json, shutil, types
 from pathlib import Path

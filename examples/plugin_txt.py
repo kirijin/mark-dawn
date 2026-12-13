@@ -1,5 +1,5 @@
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Example plugin: convert .txt files to Markdown (identity copy).
 
 Drop this file into ~/.config/mark-dawn/plugins/ or set

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Generate golden PDF fixtures for the conversion pipeline.
 
 Writes tests/golden/inputs/*.pdf and the matching tests/golden/expected/*.md.

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: 2026 U2 <[EMAIL]>
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: AGPL-3.0-or-later
 """Text-layer quality gate (scan+OCR PDFs with a broken hidden layer).
 
 Regression tests for _text_layer_trustworthy: a scanned-then-OCR'd PDF with
