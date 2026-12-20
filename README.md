@@ -36,8 +36,8 @@ powershell -c "iwr -Uri 'https://raw.githubusercontent.com/kirijin/mark-dawn/mai
 
 Self-contained in `%USERPROFILE%\mark-dawn\`. No admin, no package manager.
 The installer adds a Windows Defender exclusion for the install directory
-(removed on uninstall) so on-access scanning does not throttle conversions —
-delete the exclusion if you prefer full scanning.
+(removed on uninstall). The exclusion stops on-access scanning from
+throttling conversions. Delete it if you prefer full scanning.
 
 ## Use
 
@@ -53,8 +53,8 @@ mark-dawn update
 mark-dawn install-systemd       # Linux: start on boot as a user service
 ```
 
-`install-service` is the macOS equivalent (`launchd`); remove either with
-`mark-dawn uninstall`.
+`install-service` is the macOS equivalent (`launchd`). Remove either
+with `mark-dawn uninstall`.
 
 Windows:
 ```powershell
@@ -74,15 +74,15 @@ Drop a file into `Inbox/` (or `Inbox/2docx/` for DOCX, `Inbox/2md/` for explicit
 | Office / html / csv / rtf | markitdown |
 | plugins | `HANDLERS` registry (see below) |
 
-Output lands in `Research/`; originals remain in `Inbox/` on success and failure.
+Output lands in `Research/`. Originals remain in `Inbox/` on success and failure.
 The watcher records each successful source path and content hash in
 `Research/.mark-dawn-processed/`, outside the inbox. Unchanged successful inputs
-are skipped on later events and restarts; changed inputs and inputs whose output
+are skipped on later events and restarts. Changed inputs and inputs whose output
 is missing are converted again. Keep this directory to retain the history. If
 the history cannot be written, conversion is not recorded as successful and may
 be retried, producing another output. After three failed attempts the watcher
-logs the failure and leaves the original in place; edit the file or restart the
-watcher to retry. The output directory must be outside the inbox. Watcher
+logs the failure and leaves the original in place. Edit the file or
+restart the watcher to retry. The output directory must be outside the inbox. Watcher
 conversions are serialized to prevent output-name collisions.
 
 Security model: the converter refuses symlinked inputs (O_NOFOLLOW where the
@@ -91,11 +91,11 @@ A path swapped for a symlink between check and open fails the conversion
 instead of being widened to its target. Mutation during the read and
 replacement after the snapshot are detected by descriptor-identity checks
 before publication. A different regular file swapped in before the open
-converts as itself, faithful to the bytes at the path — so keep the inbox
-writable only by trusted users. On Windows, an existing converter lock with
-a PID is treated as live because process liveness cannot be checked safely via
-`os.kill`; stale lock files may require manual removal after verifying the owner
-is no longer running.
+converts as itself, faithful to the bytes at the path. Keep the inbox
+writable only by trusted users. On Windows, an existing converter lock
+with a PID is treated as live because process liveness cannot be checked
+safely via `os.kill`. Stale lock files may require manual removal after
+verifying the owner is no longer running.
 
 ### Pipeline
 
@@ -123,8 +123,9 @@ graph LR
 ### Structure cleanup (mdclean)
 
 Every producer's output goes through `mdclean.py` before it is written. Conversion
-gets text out of a file; mdclean makes that text *navigable* — the difference
-between a document you can read and one a retrieval layer can actually use.
+gets text out of a file. mdclean makes that text *navigable* — the
+difference between a document you can read and one a retrieval layer can
+actually use.
 
 Stages, in order:
 
@@ -139,7 +140,7 @@ Stages, in order:
 - **Table repair** — GFM rows padded to a consistent width, separator row inserted.
 - **Frontmatter** — `source`, `pages`, `ocr`, `converted` written as YAML.
 - **Quality gate** — each conversion writes `<name>.md.qc.json` with error and
-  warning counts; the watcher logs a `WARN:` line when structure errors remain.
+  warning counts. The watcher logs a `WARN:` line when structure errors remain.
 
 Standalone, on any Markdown file:
 
@@ -148,11 +149,11 @@ python3 mdclean.py FILE.md --check     # gate; exit 1 on structure errors
 python3 mdclean.py FILE.md -o OUT.md   # write a cleaned copy
 ```
 
-Findings are codes, not prose, so CI can fail on structure without failing on style:
-`E001` no H1 · `E003` level jump · `E004` page marker or caption in heading
-position · `E006` emphasis in heading · `W001` oversized chapter · `E005`
-running header or folio survived (warning — review flag; de-noising is
-opt-in) · `W005` no chapter structure.
+Findings are codes, not prose, so CI can fail on structure without failing on style.
+The error codes: `E001` no H1 · `E003` level jump · `E004` page marker or
+caption in heading position · `E006` emphasis in heading · `W001` oversized
+chapter. Warning codes: `E005` running header or folio survived (warning —
+review flag, de-noising is opt-in) · `W005` no chapter structure.
 
 ### Plugins
 
@@ -162,7 +163,7 @@ Add a handler without touching core: drop a module into `~/.config/mark-dawn/plu
 
 Six languages by default: `eng+rus+fra+deu+chi_sim+jpn`. Set via `MARK_DAWN_LANGS=eng+spa+ara+por`. Codes are Tesseract-style and mapped to RapidOCR types internally — no separate language pack install. RapidOCR loads one recognition model per run (the first non-English configured language wins), so mixed-script pages are best-effort rather than simultaneously multilingual.
 
-Digital vs scanned PDF detection: MuPDF measures average text chars/page. Above 100 → digital (fast path). At or below → render at 200 DPI and OCR. PDFs and DjVu files exceeding 50 pages (`MARK_DAWN_MAX_PAGES`) are rejected rather than truncated. DjVu conversion requires a readable page count. Rendered images have a max dimension of 2400px (`MARK_DAWN_MAX_DIM`). OCR page errors and empty aggregate text fail conversion; individual blank pages are allowed.
+Digital vs scanned PDF detection: MuPDF measures average text chars/page. Above 100 → digital (fast path). At or below → render at 200 DPI and OCR. PDFs and DjVu files exceeding 50 pages (`MARK_DAWN_MAX_PAGES`) are rejected rather than truncated. DjVu conversion requires a readable page count. Rendered images have a max dimension of 2400px (`MARK_DAWN_MAX_DIM`). OCR page errors and empty aggregate text fail conversion. Individual blank pages are allowed.
 
 ## Configuration
 
@@ -175,7 +176,7 @@ Environment variables (also `mark-dawn config set --data-dir ~/Docs --langs eng+
 | `MARK_DAWN_INBOX_DIR` | `$DATA_DIR/Inbox` | input watch folder |
 | `MARK_DAWN_OUT_DIR` | `$DATA_DIR/Research` | output destination |
 | `MARK_DAWN_FAILED_DIR` | `$DATA_DIR/Inbox_Failed` | legacy failed-input directory (watcher retains originals) |
-| `MARK_DAWN_MAX_PAGES` | `50` | maximum PDF or DjVu pages; larger files are rejected |
+| `MARK_DAWN_MAX_PAGES` | `50` | maximum PDF or DjVu pages. Larger files are rejected |
 | `MARK_DAWN_MAX_DIM` | `2400` | max image dimension (px) |
 | `MARK_DAWN_DESKEW` | `1` | deskew tilted pages before OCR (0 = off) |
 | `MARK_DAWN_RTL` | `1` | flip RTL text to logical order (0 = off) |
@@ -206,7 +207,7 @@ python3 convert_pdf.py ~/doc.pdf
 
 ## Troubleshooting
 
-- **Container won't start (Linux)**: ensure podman/docker runs (`podman info`). The launcher runs containers with `--security-opt label=disable` and `--userns=keep-id`: files dropped into the inbox **after** container start otherwise carry a host SELinux label the confined container cannot read (and the old `:Z` relabel only covered content present at start), and the image's non-root user could not write the mounts.
+- **Container won't start (Linux)**: ensure podman/docker runs (`podman info`). The launcher runs containers with `--security-opt label=disable` and `--userns=keep-id`. Files dropped into the inbox **after** container start otherwise carry a host SELinux label the confined container cannot read. The old `:Z` relabel only covered content present at start. The image's non-root user also could not write the mounts.
 - **OCR inaccurate / missing languages**: `mark-dawn config set --langs eng+spa+ara+por && mark-dawn restart`.
 - **`--docx` ignored**: old `entrypoint.sh` dropped args — fixed. `mark-dawn update`.
 - **macOS Apple Container won't start**: check arch — `container run --rm --arch linux/arm64 docker.io/kirijin/mark-dawn:latest uname -m`.
@@ -234,8 +235,8 @@ Software Foundation, either version 3 of the License, or (at your option) any
 later version.
 
 Notes on the dependency licences: the PDF conversion path imports
-PyMuPDF/pymupdf4llm, which is AGPL-3.0 (or a commercial Artifex licence), so
-the distributed pipeline is AGPL-3.0 as a combined work. pandoc and djvulibre
+PyMuPDF/pymupdf4llm, which is AGPL-3.0 (or a commercial Artifex licence).
+The distributed pipeline is therefore AGPL-3.0 as a combined work. pandoc and djvulibre
 are invoked as separate programs and remain under their own licences
 (GPL-2.0-or-later). Releases up to and including f38114e were distributed
-under the MIT licence; those versions remain MIT.
+under the MIT licence. Those versions remain MIT.
