@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-FileCopyrightText: 2026 U2 <[EMAIL]>
+# SPDX-FileCopyrightText: 2026 kirijin <avel.ronin@gmail.com>
 # SPDX-License-Identifier: AGPL-3.0-or-later
 """Text-layer quality gate (scan+OCR PDFs with a broken hidden layer).
 
