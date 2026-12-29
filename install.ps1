@@ -16,7 +16,8 @@ if ($PSCommandPath) {
     New-Item -ItemType Directory -Path $tmp -Force | Out-Null
     New-Item -ItemType Directory -Path (Join-Path $tmp "windows") -Force | Out-Null
     try {
-        $base = "https://raw.githubusercontent.com/kirijin/mark-dawn/main"
+        $ref = if ($env:MARK_DAWN_REF) { $env:MARK_DAWN_REF } else { "main" }
+$base = "https://raw.githubusercontent.com/kirijin/mark-dawn/$ref"
         Invoke-WebRequest -Uri "$base/mark-dawn.ps1" -UseBasicParsing -OutFile (Join-Path $tmp "mark-dawn.ps1") -ErrorAction Stop
         foreach ($m in $modules) {
             Invoke-WebRequest -Uri "$base/windows/$m" -UseBasicParsing -OutFile (Join-Path (Join-Path $tmp "windows") $m) -ErrorAction Stop

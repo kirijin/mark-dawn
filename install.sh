@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # ============================================================================
 # mark-dawn one-command installer — Linux + macOS
-# Usage:  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/main/install.sh | bash
+# Usage:  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.1/install.sh | MARK_DAWN_REF=v2.3.1 bash
 #        ./install.sh [--langs eng+rus] [--data-dir ~/Docs] [--force] [--uninstall]
 #
 # Detects platform and delegates:
@@ -15,7 +15,8 @@
 set -eu
 
 # --- Configuration -----------------------------------------------------------
-REPO_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/main"
+REF="${MARK_DAWN_REF:-main}"
+REPO_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/$REF"
 LAUNCHER_URL="$REPO_URL/mark-dawn.sh"
 MACOS_INSTALLER_URL="$REPO_URL/install-macos.sh"
 INSTALL_DIR="${HOME}/.local/bin"
@@ -51,7 +52,8 @@ if $ARG_HELP; then
     cat <<EOH
 mark-dawn installer — usage:
 
-  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/$REF/install.sh | MARK_DAWN_REF=$REF bash
+  # MARK_DAWN_REF defaults to main; set it to a release tag to pin the install
 
 Options (all optional):
   --langs LANG1+LANG2  OCR languages (default: eng+rus, interactive on first install)

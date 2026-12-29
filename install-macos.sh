@@ -35,6 +35,8 @@ ok "macOS $MACOS_VERSION (major: $MACOS_MAJOR)"
 DOWNLOADED=""
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 
+REF="${MARK_DAWN_REF:-main}"
+
 if [[ "$MACOS_MAJOR" -ge 26 ]]; then
     step "2/3" "macOS 26+ detected — using Apple Container path"
     echo ""
@@ -49,7 +51,7 @@ if [[ "$MACOS_MAJOR" -ge 26 ]]; then
     fi
     if [[ ! -f "$INSTALLER" ]]; then
         # Fallback: download from raw GitHub
-        INSTALLER_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/main/install-macos-container.sh"
+        INSTALLER_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/$REF/install-macos-container.sh"
         INSTALLER="/tmp/install-macos-container.sh"
         if command -v curl &>/dev/null; then
             curl -fsSL "$INSTALLER_URL" -o "$INSTALLER"
@@ -82,7 +84,7 @@ else
         INSTALLER="$(dirname "$0")/install-macos-brew.sh"
     fi
     if [[ ! -f "$INSTALLER" ]]; then
-        INSTALLER_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/main/install-macos-brew.sh"
+        INSTALLER_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/$REF/install-macos-brew.sh"
         INSTALLER="/tmp/install-macos-brew.sh"
         if command -v curl &>/dev/null; then
             curl -fsSL "$INSTALLER_URL" -o "$INSTALLER"

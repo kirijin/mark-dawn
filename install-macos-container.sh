@@ -6,7 +6,8 @@
 # ============================================================================
 set -euo pipefail
 
-REPO_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/main"
+REF="${MARK_DAWN_REF:-main}"
+REPO_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/$REF"
 LAUNCHER_URL="$REPO_URL/libexec/mark-dawn-container"
 IMAGE="${MARK_DAWN_IMAGE:-docker.io/kirijin/mark-dawn:latest}"
 INSTALL_DIR="$HOME/.local/bin"
@@ -40,7 +41,7 @@ if $ARG_HELP; then
     cat <<EOH
 mark-dawn macOS installer (26+, Apple Container) — usage:
 
-  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/main/install-macos-container.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/$REF/install-macos-container.sh | MARK_DAWN_REF=$REF bash
 
 Options:
   --langs LANG1+LANG2  OCR languages (set via env var at runtime; for reference)

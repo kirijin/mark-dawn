@@ -6,7 +6,8 @@
 # ============================================================================
 set -euo pipefail
 
-REPO_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/main"
+REF="${MARK_DAWN_REF:-main}"
+REPO_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/$REF"
 LAUNCHER_URL="$REPO_URL/libexec/mark-dawn-macos"
 # Default is user-writable (no root needed, matching the README promise).
 # /opt is root-owned on macOS and would fail for non-admin users.
@@ -45,9 +46,9 @@ if $ARG_HELP; then
     cat <<EOH
 mark-dawn macOS installer (pre-26) — usage:
 
-  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/main/install.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/$REF/install.sh | MARK_DAWN_REF=$REF bash
   # or directly:
-  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/main/install-macos-brew.sh | bash
+  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/$REF/install-macos-brew.sh | MARK_DAWN_REF=$REF bash
 
 Options:
   --langs LANG1+LANG2  OCR languages (default: eng+rus, interactive on first install)
