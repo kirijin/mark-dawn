@@ -38,7 +38,15 @@ INBOX_ROOT = str(INBOX.resolve())
 DEBOUNCE = 3.0        # seconds without modification before a file is processed
 RETRY_DELAY = 30.0    # base backoff between failed attempts
 MAX_ATTEMPTS = 3      # attempts before reporting failure
-CONVERT_TIMEOUT = int(os.environ.get("MARK_DAWN_CONVERT_TIMEOUT", "900"))
+# The timeout guards against hangs, not honest work: honest work is bounded
+# by MARK_DAWN_MAX_PAGES, so the default scales with the page cap. Pure-scan
+# OCR runs ~5s/page on the reference box; a 12s/page budget leaves ~2x
+# headroom for slower machines. Floors at the shipped 900s. An explicit
+# MARK_DAWN_CONVERT_TIMEOUT still wins.
+_MAX_PAGES = int(os.environ.get("MARK_DAWN_MAX_PAGES", "50"))
+_DEFAULT_CONVERT_TIMEOUT = max(900, _MAX_PAGES * 12)
+CONVERT_TIMEOUT = int(os.environ.get("MARK_DAWN_CONVERT_TIMEOUT",
+                                     str(_DEFAULT_CONVERT_TIMEOUT)))
 
 SUPPORTED = {".pdf", ".djvu", ".tiff", ".tif", ".jpeg", ".jpg", ".png",
              ".bmp", ".webp", ".docx", ".xlsx", ".pptx", ".html", ".csv", ".rtf"}

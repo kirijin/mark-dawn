@@ -187,7 +187,7 @@ Environment variables (also `mark-dawn config set --data-dir ~/Docs --langs eng+
 | `MARK_DAWN_MAX_INPUT_MB` | `200` | input size cap |
 | `MARK_DAWN_WORKERS` | `1` | watcher threads |
 | `MARK_DAWN_STATUS_PORT` | `0` | HTTP status endpoint (0 = off) |
-| `MARK_DAWN_CONVERT_TIMEOUT` | `900` | per-conversion timeout in seconds |
+| `MARK_DAWN_CONVERT_TIMEOUT` | `max(900, MAX_PAGES × 12s)` | per-conversion timeout in seconds |
 | `MARK_DAWN_KEEP_RAW` | unset | write `.raw` sidecar |
 | `MARK_DAWN_LLM_URL` | unset | optional LLM cleanup endpoint |
 | `MARK_DAWN_LLM_CLEANUP` | unset | enable LLM cleanup (`1`) |
