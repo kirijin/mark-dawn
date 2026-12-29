@@ -349,10 +349,11 @@ cmd_install_systemd() {
     systemd_runtime=$(systemd_quote "$(command -v "$RUNTIME")")
     # Forward the optional toggles that are set on the host into the unit, so
     # a service install matches what `mark-dawn start` would run.
-    local optional_env_lines="" opt_var
+    local optional_env_lines="" optional_e_flags="" opt_var
     for opt_var in "${OPTIONAL_ENV_VARS[@]}"; do
         if [[ -n "${!opt_var:-}" ]]; then
             optional_env_lines+="Environment=$opt_var=$(systemd_quote "${!opt_var}" environment)"$'\n'
+            optional_e_flags+="-e $opt_var "
         fi
     done
     local unit="$HOME/.config/systemd/user/mark-dawn.service"
@@ -378,7 +379,7 @@ Environment=$systemd_max
 ${optional_env_lines}
 Environment=MARK_DAWN_STATE_FILE=/data/Research/.mark-dawn-processed/state.json
 ExecStart=$systemd_runtime run --rm --name mark-dawn --security-opt label=disable --userns=keep-id:uid=999,gid=999 \
-    -v $systemd_inbox -v $systemd_research -v $systemd_failed -e MARK_DAWN_LANGS -e MARK_DAWN_INBOX_DIR -e MARK_DAWN_OUT_DIR -e MARK_DAWN_FAILED_DIR -e MARK_DAWN_MAX_PAGES -e MARK_DAWN_STATE_FILE $systemd_image watcher
+    -v $systemd_inbox -v $systemd_research -v $systemd_failed -e MARK_DAWN_LANGS -e MARK_DAWN_INBOX_DIR -e MARK_DAWN_OUT_DIR -e MARK_DAWN_FAILED_DIR -e MARK_DAWN_MAX_PAGES -e MARK_DAWN_STATE_FILE ${optional_e_flags}$systemd_image watcher
 ExecStop=$systemd_runtime stop -t 10 mark-dawn
 
 [Install]
