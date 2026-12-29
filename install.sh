@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # ============================================================================
 # mark-dawn one-command installer — Linux + macOS
-# Usage:  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.1/install.sh | MARK_DAWN_REF=v2.3.1 bash
+# Usage:  curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.2/install.sh | MARK_DAWN_REF=v2.3.2 bash
 #        ./install.sh [--langs eng+rus] [--data-dir ~/Docs] [--force] [--uninstall]
 #
 # Detects platform and delegates:
