@@ -9,7 +9,7 @@ set -euo pipefail
 REF="${MARK_DAWN_REF:-main}"
 REPO_URL="https://raw.githubusercontent.com/kirijin/mark-dawn/$REF"
 LAUNCHER_URL="$REPO_URL/libexec/mark-dawn-container"
-IMAGE="${MARK_DAWN_IMAGE:-docker.io/kirijin/mark-dawn:latest}"
+IMAGE="${MARK_DAWN_IMAGE:-docker.io/kirijin/mark-dawn:${REF#v}}"
 INSTALL_DIR="$HOME/.local/bin"
 LAUNCHER_PATH="$INSTALL_DIR/mark-dawn"
 CONFIG_DIR="$HOME/Library/Application Support/mark-dawn"
