@@ -17,23 +17,23 @@ For the GitHub share card, upload `assets/markdawn-social-preview.png` under rep
 
 All installers need no root/sudo and put `mark-dawn` in `~/.local/bin/`.
 
-Installs pin to the v2.3.2 release. The installer scripts fetch every component from that tag. Set `MARK_DAWN_REF=main` to track the development branch.
+Installs pin to the v2.3.3 release. The installer scripts fetch every component from that tag. Set `MARK_DAWN_REF=main` to track the development branch.
 
 Linux (any distro with podman or docker) — Podman/Docker container:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.2/install.sh | MARK_DAWN_REF=v2.3.2 bash
+curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.3/install.sh | MARK_DAWN_REF=v2.3.3 bash
 ```
 
 macOS 26+ (Tahoe) — Apple Container:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.2/install-macos-container.sh | MARK_DAWN_REF=v2.3.2 bash
+curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.3/install-macos-container.sh | MARK_DAWN_REF=v2.3.3 bash
 ```
 
 macOS pre-26 — Homebrew + Python venv: `install-macos.sh` detects the macOS version and runs the Homebrew path `install-macos-brew.sh` (pandoc + djvulibre via brew, Python venv with the rest).
 
 Windows (PowerShell 3+) — MSYS2 portable, no admin:
 ```powershell
-powershell -c "$env:MARK_DAWN_REF = 'v2.3.2'; iwr -Uri 'https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.2/install.ps1' -UseBasicParsing | iex"
+powershell -c "$env:MARK_DAWN_REF = 'v2.3.3'; iwr -Uri 'https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.3/install.ps1' -UseBasicParsing | iex"
 ```
 
 Self-contained in `%USERPROFILE%\mark-dawn\`. No admin, no package manager.
