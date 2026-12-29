@@ -18,23 +18,23 @@ mark-dawn watches a folder and converts every document you drop in: scanned PDFs
 
 All installers run without root/sudo and place `mark-dawn` in `~/.local/bin/`.
 
-Installs pin to the v2.3.3 release. The installer scripts download every component from that tag. Set `MARK_DAWN_REF=main` to track the development branch.
+Installs pin to the v2.3.4 release. The installer scripts download every component from that tag. Set `MARK_DAWN_REF=main` to track the development branch.
 
 **Linux** (any distro with podman or docker) — Podman/Docker container:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.3/install.sh | MARK_DAWN_REF=v2.3.3 bash
+curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.4/install.sh | MARK_DAWN_REF=v2.3.4 bash
 ```
 
 **macOS 26+ (Tahoe)** — Apple Container:
 ```bash
-curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.3/install-macos-container.sh | MARK_DAWN_REF=v2.3.3 bash
+curl -fsSL https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.4/install-macos-container.sh | MARK_DAWN_REF=v2.3.4 bash
 ```
 
 **macOS pre-26** — Homebrew + Python venv: `install-macos.sh` detects the macOS version and runs the Homebrew path `install-macos-brew.sh`. Homebrew installs pandoc and djvulibre. The Python venv holds the remaining dependencies.
 
 **Windows** (PowerShell 3+) — MSYS2 portable, no admin:
 ```powershell
-powershell -c "$env:MARK_DAWN_REF = 'v2.3.3'; iwr -Uri 'https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.3/install.ps1' -UseBasicParsing | iex"
+powershell -c "$env:MARK_DAWN_REF = 'v2.3.4'; iwr -Uri 'https://raw.githubusercontent.com/kirijin/mark-dawn/refs/tags/v2.3.4/install.ps1' -UseBasicParsing | iex"
 ```
 
 > [!IMPORTANT]
